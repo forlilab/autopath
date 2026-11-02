@@ -39,12 +39,12 @@ def check_full_support(rows: pd.DataFrame) -> None:
 
 
 def slice_table(rows: pd.DataFrame, grids: dict, beta: float) -> pd.DataFrame:
-    """One row per (speed, step) with lam, n_pulls, lnZ, ess, Wmean, Wvar.
+    """One row per (speed, step) with lam, n_pulls, lnZ, ess, Wmean, Wvar, Fmean.
 
     Parameters
     ----------
     rows : pandas.DataFrame
-        Conditioned rows with ``speed``, ``step``, ``work``, ``trajname``.
+        Conditioned rows with ``speed``, ``step``, ``work``, ``force``, ``trajname``.
     grids : dict
         ``grids[speed]`` DataFrame with ``step`` and ``r_target_protocol``.
     beta : float
@@ -53,9 +53,11 @@ def slice_table(rows: pd.DataFrame, grids: dict, beta: float) -> pd.DataFrame:
     Returns
     -------
     pandas.DataFrame
-        Columns ``speed, step, lam, n_pulls, lnZ, ess, Wmean, Wvar``.
+        Columns ``speed, step, lam, n_pulls, lnZ, ess, Wmean, Wvar, Fmean``.
     """
     check_full_support(rows)
+    if "force" not in rows.columns:
+        raise ValueError("not supported: rows lack the per-move mean restraint force ('force')")
     g = rows.groupby(_KEYS, sort=True)["work"]
     codes = g.ngroup().to_numpy()
     a = -beta * rows["work"].to_numpy(float)
@@ -71,11 +73,12 @@ def slice_table(rows: pd.DataFrame, grids: dict, beta: float) -> pd.DataFrame:
     t["ess"] = s1 * s1 / s2
     t["Wmean"] = agg["mean"].to_numpy()
     t["Wvar"] = agg["var"].to_numpy()
+    t["Fmean"] = rows.groupby(_KEYS, sort=True)["force"].mean().to_numpy(float)
     lam = pd.concat([g.assign(speed=s) for s, g in grids.items()], ignore_index=True)
     t = t.merge(lam.rename(columns={"r_target_protocol": "lam"}), on=_KEYS, how="left")
     if t["lam"].isna().any():
         raise ValueError("not supported: protocol grid does not cover every (speed, step)")
-    return t[["speed", "step", "lam", "n_pulls", "lnZ", "ess", "Wmean", "Wvar"]]
+    return t[["speed", "step", "lam", "n_pulls", "lnZ", "ess", "Wmean", "Wvar", "Fmean"]]
 
 
 def f_jarzynski(slices: pd.DataFrame, beta: float) -> np.ndarray:
@@ -116,13 +119,19 @@ def f_cumulant(slices: pd.DataFrame, beta: float) -> np.ndarray:
     return (slices["Wmean"] - 0.5 * beta * slices["Wvar"]).to_numpy(float)
 
 
-def f_force_v0(slices: pd.DataFrame, realized_speed_map: dict) -> np.ndarray:
-    """Mean work extrapolated to v -> 0 per step, mapped to every slice.
+def f_force_v0(slices: pd.DataFrame, beta: float, realized_speed_map: dict) -> np.ndarray:
+    """Integrated v -> 0 mean-force profile per step, mapped to every slice.
+
+    The per-move mean restraint force is regressed on realized speed and integrated over
+    the coordinate by :func:`~autopath.pulling.Estimators.force_v0_dG` (one path); F is 0
+    at the first fitted step.
 
     Parameters
     ----------
     slices : pandas.DataFrame
         Output of :func:`slice_table`.
+    beta : float
+        Inverse temperature, 1/(kJ/mol).
     realized_speed_map : dict
         Nominal speed -> realized speed used as the regressor.
 
@@ -132,16 +141,20 @@ def f_force_v0(slices: pd.DataFrame, realized_speed_map: dict) -> np.ndarray:
         F per slice, kJ/mol; NaN for steps trimmed by the extrapolation.
     """
     # Lazy: Estimators is the heavier module and may import this one.
-    from .Estimators import extrapolate_to_v0
+    from .Estimators import force_v0_dG
 
-    if slices["speed"].nunique() < 2:
+    speeds = sorted(slices["speed"].unique())
+    if len(speeds) < 2:
         raise ValueError("not supported: force F needs at least 2 speeds")
-    missing = sorted(set(slices["speed"].astype(float)) - set(map(float, realized_speed_map)))
+    missing = sorted(set(map(float, speeds)) - set(map(float, realized_speed_map)))
     if missing:
         raise ValueError(f"not supported: realized_speed_map lacks speeds {missing}")
-    tab = pd.DataFrame({"step": slices["step"], "r_coord": slices["lam"], "speed": slices["speed"],
-                        "estimator": "force", "dG": slices["Wmean"]})
-    v0 = extrapolate_to_v0(tab, param="dG", min_speeds=2, realized_speed_map=realized_speed_map)
+    # Protocol work carries a speed-independent spring-jump term; the mean force does not.
+    tab = pd.DataFrame({"step": slices["step"], "speed": slices["speed"], "path": 0,
+                        "r_coord": slices["lam"], "n_samples": slices["n_pulls"],
+                        "Fmean": slices["Fmean"]})
+    v0 = force_v0_dG(tab, {s: {0: 1.0} for s in speeds}, beta, min_trajs_per_path=1,
+                     min_speeds=2, realized_speed_map=realized_speed_map)
     if v0.empty:
         raise ValueError("not supported: force F has no v->0 intercept at any step")
     return slices["step"].map(v0.set_index("step")["dG"]).to_numpy(float)
@@ -450,7 +463,7 @@ def _source_F(rows, slices, c, k, beta, f_source, realized_speed_map, wham_strid
     if f_source == "force":
         if realized_speed_map is None:
             raise ValueError("not supported: force F needs realized_speed_map")
-        return f_force_v0(slices, realized_speed_map)
+        return f_force_v0(slices, beta, realized_speed_map)
     if f_source == "self_consistent":
         return f_self_consistent(rows, slices, c, k, beta, stride=wham_stride, max_iter=wham_max_iter)
     raise ValueError(f"not supported: F source {f_source!r}; use one of {F_SOURCES}")
@@ -648,7 +661,7 @@ class HSResult:
     excluded: dict
 
 
-_ROW_COLS = ["trajname", "speed", "step", "work", "r_after", "path"]
+_ROW_COLS = ["trajname", "speed", "step", "work", "force", "r_after", "path"]
 
 
 def _trim(rows: pd.DataFrame) -> pd.DataFrame:

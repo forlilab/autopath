@@ -20,7 +20,7 @@ def _F(src, rows, slices, c):
     if src == "cumulant":
         return f_cumulant(slices, BETA)
     if src == "force":
-        return f_force_v0(slices, {v: v for v in slices.speed.unique()})
+        return f_force_v0(slices, BETA, {v: v for v in slices.speed.unique()})
     if src == "self_consistent":
         return f_self_consistent(rows, slices, c, K, BETA)
     raise AssertionError(src)
@@ -99,7 +99,7 @@ def test_wham_not_converged_is_not_supported():
 def test_force_needs_two_speeds():
     rows = simulate_pulls(*flat(), n_pulls=5, speed=0.01, length_nm=0.1)
     with pytest.raises(ValueError, match="not supported"):
-        f_force_v0(slice_table(rows, protocol_grids(rows), BETA), {0.01: 0.01})
+        f_force_v0(slice_table(rows, protocol_grids(rows), BETA), BETA, {0.01: 0.01})
 
 
 def test_cumulant_needs_two_pulls_per_slice():
@@ -127,22 +127,72 @@ def test_cumulant_formula():
     np.testing.assert_allclose(f_cumulant(slices, BETA), ref, rtol=1e-12)
 
 
-def test_force_v0_recovers_intercept():
-    speeds, b = (0.001, 0.002, 0.004), 50.0
-    a = lambda s: 3.0 * np.sin(0.7 * s)
-    recs = [(v, s, 0.9 + 0.001 * s, a(s) + b * v) for v in speeds for s in range(10)]
-    recs += [(v, 10, 0.91, a(10) + b * v) for v in speeds[:2]]     # step at fewer than all speeds
-    slices = pd.DataFrame(recs, columns=["speed", "step", "lam", "Wmean"])
-    F = f_force_v0(slices, {v: v for v in speeds})
+def test_force_v0_integrates_mean_force_intercept():
+    # Linear mean force: the trapezoid integral of its v->0 intercept is exact.
+    speeds, gam = (0.001, 0.002, 0.004), 50.0
+    dG = lambda lam: 30.0 - 400.0 * (lam - 0.9)
+    recs = [(v, s, 0.9 + 0.001 * s, dG(0.9 + 0.001 * s) + gam * v) for v in speeds for s in range(10)]
+    recs += [(v, 10, 0.91, dG(0.91) + gam * v) for v in speeds[:2]]     # step at fewer than all speeds
+    slices = pd.DataFrame(recs, columns=["speed", "step", "lam", "Fmean"]).assign(n_pulls=5)
+    F = f_force_v0(slices, BETA, {v: v for v in speeds})
     full = (slices.step < 10).to_numpy()
-    np.testing.assert_allclose(F[full], a(slices.step[full].to_numpy()), rtol=0, atol=1e-8)
+    lam = slices.lam[full].to_numpy()
+    ref = 30.0 * (lam - 0.9) - 200.0 * (lam - 0.9) ** 2
+    np.testing.assert_allclose(F[full], ref, rtol=0, atol=1e-9)
     assert np.isnan(F[~full]).all()
 
 
-def test_force_v0_needs_every_realized_speed():
-    slices = pd.DataFrame({"speed": [0.001, 0.002], "step": [0, 0], "lam": [0.9, 0.9], "Wmean": [1.0, 2.0]})
+def _jump_rows(G1, gam, speeds, realized, k, dx, n_steps, lam0=0.9):
+    # Per-move mean force = G'(lam) + gam * v_realized exactly (two pulls, +-0.5 noise);
+    # protocol work per move = force * dx + k dx^2 / 2, the stepwise spring-jump term.
+    out = []
+    lam = lam0 + dx * (np.arange(n_steps) + 1)
+    for v in speeds:
+        for j, eps in enumerate((-0.5, 0.5)):
+            f = G1(lam) + gam * realized[v] + eps
+            out.append(pd.DataFrame({
+                "trajname": f"replica-{j}_v{v}", "speed": v, "step": np.arange(n_steps),
+                "r_target": lam, "r_after": lam - f / k, "force": f,
+                "work": np.cumsum(f * dx + 0.5 * k * dx * dx)}))
+    return pd.concat(out, ignore_index=True)
+
+
+def test_force_v0_has_no_spring_jump_drift():
+    from autopath.pulling.Estimators import extrapolate_to_v0
+
+    k, dx, n, gam = K, 0.01, 100, 2000.0
+    G1 = lambda lam: 60.0 - 150.0 * (lam - 0.9)       # G'(lam): quadratic G, exact trapezoid
+    speeds = (1.0, 2.0, 4.0)
+    realized = {v: 1.1 * v for v in speeds}
+    rows = _jump_rows(G1, gam, speeds, realized, k, dx, n)
+    slices = slice_table(rows, protocol_grids(rows), BETA)
+    F = f_force_v0(slices, BETA, realized)
+    lam = slices.lam.to_numpy()
+    x = lam - lam.min()
+    ref = 60.0 * x - 75.0 * ((lam - 0.9) ** 2 - (lam.min() - 0.9) ** 2)
+    np.testing.assert_allclose(F, ref, rtol=0, atol=1e-9)
+
+    # Mean protocol work at v->0 carries k dx / 2 per nm on top of the rectangle sum of G'.
+    tab = slices.assign(r_coord=slices.lam, estimator="w", dG=slices.Wmean)
+    old = slices.step.map(extrapolate_to_v0(tab, param="dG", realized_speed_map=realized)
+                          .set_index("step").dG).to_numpy()
+    drift = (old - old[0]) - F
+    np.testing.assert_allclose(drift, 0.5 * k * dx * x + 0.5 * dx * (G1(lam) - G1(lam.min())),
+                               rtol=0, atol=1e-8)
+    assert drift.max() > 0.9 * 0.5 * k * dx * x.max()
+
+
+def test_slice_table_needs_force():
+    rows = simulate_pulls(*flat(), n_pulls=3, speed=0.01, length_nm=0.02).drop(columns="force")
     with pytest.raises(ValueError, match="not supported"):
-        f_force_v0(slices, {0.001: 0.001})
+        slice_table(rows, protocol_grids(rows), BETA)
+
+
+def test_force_v0_needs_every_realized_speed():
+    slices = pd.DataFrame({"speed": [0.001, 0.002], "step": [0, 0], "lam": [0.9, 0.9],
+                           "Fmean": [1.0, 2.0], "n_pulls": [2, 2]})
+    with pytest.raises(ValueError, match="not supported"):
+        f_force_v0(slices, BETA, {0.001: 0.001})
 
 
 def test_self_consistent_is_fixed_point(dw):
