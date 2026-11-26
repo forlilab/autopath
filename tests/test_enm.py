@@ -80,8 +80,8 @@ def test_seq_sep_boundary_is_inclusive():
 
 
 def test_zero_variance_does_not_give_infinite_k():
-    stats = {"i": np.array([0]), "j": np.array([4]),
-             "mean": np.array([0.8]), "var": np.array([0.0])}
+    stats = {"i": np.array([0, 0]), "j": np.array([4, 5]),
+             "mean": np.array([0.8, 0.8]), "var": np.array([0.0, 0.002])}
     _, _, k, _ = enm_parameters(stats)
     assert np.isfinite(k[0]) and k[0] > 0
     assert k[0] <= _K_MAX
@@ -210,4 +210,11 @@ def test_nan_coordinates_and_nan_stats_are_rejected():
     stats = {"i": np.array([0]), "j": np.array([4]),
              "mean": np.array([0.8]), "var": np.array([np.nan])}
     with pytest.raises(ValueError, match="non-finite"):
+        enm_parameters(stats)
+
+
+def test_identical_frames_are_rejected_with_distinct_message():
+    frames = np.stack([_coords(0)] * 5)  # 5 frames, no motion
+    stats = measure_ca_pair_statistics(_universe(frames), "protein")
+    with pytest.raises(ValueError, match="no motion"):
         enm_parameters(stats)

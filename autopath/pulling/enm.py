@@ -8,6 +8,7 @@ from autopath.customForces import _FG_ENM
 
 # Bound k so superposed springs stay integrable at the package timestep.
 _K_MAX = 1.0e4  # kJ/mol/nm^2
+_MIN_MOTION_VAR = 1e-10  # nm^2; below this the frames carry no motion
 
 
 def _ca_positions(universe, selection: str) -> np.ndarray:
@@ -73,6 +74,10 @@ def enm_parameters(stats: dict, cutoff_nm: float = 1.0, min_seq_sep: int = 3,
     # Non-finite statistics are an error, not a pair to skip or a NaN spring.
     if not (np.isfinite(mean).all() and np.isfinite(var).all()):
         raise ValueError("non-finite mean/var in pair statistics")
+    # Identical frames (frozen or duplicated) would give every pair k_max; a
+    # tolerance, since float rounding leaves ~1e-16 rather than exact zero.
+    if var.size and var.max() < _MIN_MOTION_VAR:
+        raise ValueError("all pair-distance variances are zero: frames carry no motion")
     keep = (mean < cutoff_nm) & (np.abs(j - i) >= min_seq_sep)
     with np.errstate(divide="ignore"):  # zero variance -> inf -> clipped
         k = np.minimum(kT_kj_mol / var[keep], k_max)
@@ -117,6 +122,8 @@ def add_elastic_network(system: System, atom_indices: List[int], i, j, k, r0,
 
 def rg_fluctuation(universe, selection: str) -> float:
     """Standard deviation of the C-alpha radius of gyration, in nm.
+
+    The trajectory must be whole (no PBC unwrapping is done).
 
     Validate a network by comparing this with and without the network over
     windows of equal length. Comparing a short run against a long-run target is
