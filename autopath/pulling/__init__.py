@@ -33,6 +33,7 @@ from .Estimators import (
     CumulantEstimator,
     ForceEstimator,
 )
+from . import enm
 from .hummer_szabo import HummerSzaboEstimator, frame_steps, hs_frame_weights
 __all__ = [
             "SteeredMD",
@@ -47,4 +48,5 @@ __all__ = [
             "HummerSzaboEstimator",
             "frame_steps",
             "hs_frame_weights",
+            "enm",
         ]

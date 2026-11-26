@@ -38,13 +38,15 @@ def measure_ca_pair_statistics(universe, selection: str) -> dict:
     Returns
     -------
     dict
-        ``i``, ``j`` (indices into the selection's C-alpha, ``i < j``) and
-        ``mean``, ``var`` of the pair distance in nm.
+        ``i``, ``j`` (indices into the selection's C-alpha, ``i < j``),
+        ``mean``, ``var`` of the pair distance in nm, and ``indices``, the
+        topology atom index of each selected C-alpha.
     """
     xyz = _ca_positions(universe, selection)
     i, j = np.triu_indices(xyz.shape[1], k=1)
     d = np.linalg.norm(xyz[:, i] - xyz[:, j], axis=-1)
-    return {"i": i, "j": j, "mean": d.mean(0), "var": d.var(0)}
+    ca = universe.select_atoms(f"({selection}) and name CA")
+    return {"i": i, "j": j, "mean": d.mean(0), "var": d.var(0), "indices": ca.indices}
 
 
 def enm_parameters(stats: dict, cutoff_nm: float = 1.0, min_seq_sep: int = 3,
@@ -74,18 +76,22 @@ def enm_parameters(stats: dict, cutoff_nm: float = 1.0, min_seq_sep: int = 3,
     # Non-finite statistics are an error, not a pair to skip or a NaN spring.
     if not (np.isfinite(mean).all() and np.isfinite(var).all()):
         raise ValueError("non-finite mean/var in pair statistics")
-    # Identical frames (frozen or duplicated) would give every pair k_max; a
-    # tolerance, since float rounding leaves ~1e-16 rather than exact zero.
-    if var.size and var.max() < _MIN_MOTION_VAR:
-        raise ValueError("all pair-distance variances are zero: frames carry no motion")
     keep = (mean < cutoff_nm) & (np.abs(j - i) >= min_seq_sep)
+    # No springs would let a pull run with no network at all.
+    if not keep.any():
+        raise ValueError(f"no C-alpha pair retained (cutoff_nm={cutoff_nm}, "
+                         f"min_seq_sep={min_seq_sep}): the network would be empty")
+    # Identical frames (frozen or duplicated) would give every retained pair
+    # k_max; a tolerance, since float rounding leaves a tiny nonzero variance.
+    if var[keep].max() < _MIN_MOTION_VAR:
+        raise ValueError("all retained pair-distance variances are zero: frames carry no motion")
     with np.errstate(divide="ignore"):  # zero variance -> inf -> clipped
         k = np.minimum(kT_kj_mol / var[keep], k_max)
     return i[keep], j[keep], k, mean[keep]
 
 
-def add_elastic_network(system: System, atom_indices: List[int], i, j, k, r0,
-                        alpha: float = 1.0, force_group: int = _FG_ENM) -> int:
+def add_elastic_network(system: System, atom_indices: List[int], stats: dict,
+                        i, j, k, r0, alpha: float = 1.0, force_group: int = _FG_ENM) -> int:
     """Add harmonic springs between ``atom_indices[i]`` and ``atom_indices[j]``.
 
     Parameters
@@ -94,6 +100,9 @@ def add_elastic_network(system: System, atom_indices: List[int], i, j, k, r0,
         Modified in place.
     atom_indices : list of int
         System indices of the selection's C-alpha, in selection order.
+    stats : dict
+        The `measure_ca_pair_statistics` output the parameters came from; its
+        C-alpha count must equal ``len(atom_indices)``.
     i, j, k, r0 : array-like
         Output of `enm_parameters`.
     alpha : float
@@ -106,7 +115,19 @@ def add_elastic_network(system: System, atom_indices: List[int], i, j, k, r0,
     -------
     int
         Number of bonds added.
+
+    Raises
+    ------
+    ValueError
+        If ``atom_indices`` does not match the measured C-alpha count, falls
+        outside the system, or no bond would be added.
     """
+    n_ca = len(stats["indices"])
+    if len(atom_indices) != n_ca:
+        raise ValueError(f"{len(atom_indices)} atom indices for {n_ca} measured C-alpha: "
+                         "measured and applied selections differ")
+    if max(atom_indices) >= system.getNumParticles():
+        raise ValueError("atom_indices exceed the system's particle count")
     # Per-bond parameters only: a global would be saved into State XML and fail
     # to reload against a System that no longer defines it.
     f = CustomBondForce("0.5*k*(r-r0)^2")
@@ -116,6 +137,8 @@ def add_elastic_network(system: System, atom_indices: List[int], i, j, k, r0,
         f.addBond(int(atom_indices[int(a)]), int(atom_indices[int(b)]),
                   [float(kk) * alpha, float(rr)])
     f.setForceGroup(force_group)
+    if f.getNumBonds() == 0:
+        raise ValueError("no elastic-network bonds to add")
     system.addForce(f)
     return f.getNumBonds()
 
