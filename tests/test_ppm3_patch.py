@@ -1,5 +1,6 @@
 """The ppm3 format patch fixes the defect in the shipped opm.f."""
 import importlib.util
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -26,15 +27,25 @@ def test_patch_applies_to_shipped_opm_f(tmp_path):
     assert "f7.0,''+-''" in (work / "opm.f").read_text()
 
 
-def test_build_script_rejects_python_without_packmol_memgen(tmp_path):
-    """A wrong interpreter fails with an actionable message, not a traceback."""
-    if shutil.which("gfortran") is None:
-        pytest.skip("gfortran not installed")
+def _run_build(tmp_path, stub_body):
     fake = tmp_path / "python"
-    fake.write_text("#!/bin/sh\nexit 1\n")
+    fake.write_text("#!/bin/sh\n" + stub_body)
     fake.chmod(0o755)
     script = PATCH.parents[2] / "tools" / "build_ppm3.sh"
-    r = subprocess.run(["bash", str(script), str(tmp_path / "b")], env={"PATH": "/usr/bin:/bin", "PYTHON": str(fake)},
-                       capture_output=True, text=True)
+    return subprocess.run(["bash", str(script), str(tmp_path / "b")], env={**os.environ, "PYTHON": str(fake)},
+                          capture_output=True, text=True)
+
+
+def test_build_script_rejects_python_without_packmol_memgen(tmp_path):
+    """An interpreter that cannot import packmol_memgen gets an actionable error."""
+    r = _run_build(tmp_path, "exit 1\n")
     assert r.returncode == 1
     assert "cannot import packmol_memgen" in r.stderr
+
+
+def test_build_script_honours_python_override(tmp_path):
+    """PYTHON is used: the stub's bogus directory is what the script reports."""
+    missing = tmp_path / "nowhere"
+    r = _run_build(tmp_path, f"echo {missing}\n")
+    assert r.returncode == 1
+    assert f"ppm3 sources not found at {missing}" in r.stderr
