@@ -33,9 +33,11 @@ TEMPLATE = os.path.join(os.path.dirname(autopath.__file__), "data", "mmpbsa_memb
 
 def prepare(a):
     u = mda.Universe(a.prmtop, a.traj)
-    geo = measure_membrane_geometry(u, lipid_selection=a.lipid_selection)
-    print(f"box-frame geometry over {geo['n_frames']} frames: {geo}")
-    text = open(TEMPLATE).read()
+    frames = slice(*a.slice) if a.slice else None
+    geo = measure_membrane_geometry(u, lipid_selection=a.lipid_selection, frames=frames)
+    print(f"box-frame geometry, slice={a.slice}, {geo['n_frames']} frames: {geo}")
+    with open(TEMPLATE) as f:
+        text = f.read()
     text = text.replace("mctrdz=SET_ME", f"mctrdz={geo['mctrdz_A']:.2f}")
     text = text.replace("mthick=SET_ME", f"mthick={geo['mthick_A']:.2f}")
     filled = os.path.join(a.workdir, f"{a.sysname}_filled.in")
@@ -66,14 +68,14 @@ def diff(a):
 
 p = argparse.ArgumentParser(description=__doc__)
 s = p.add_subparsers(dest="cmd", required=True)
-q = s.add_parser("prepare")
+q = s.add_parser("prepare", help="defaults (--strip, --lipid-selection) assume POPC (resname POP)")
 q.add_argument("sysname"); q.add_argument("prmtop"); q.add_argument("traj")
 q.add_argument("--ligand-amber", required=True)
 q.add_argument("--ligand-mda", required=True)
 q.add_argument("--strip", default=":POP:HOH:WAT:NA:CL:K:MG")
 q.add_argument("--lipid-selection", default="resname POP and name P")
 q.add_argument("--slice", type=int, nargs=3, metavar=("START", "END", "STEP"),
-               help="must match the frames of the reference value")
+               help="frames of the reference; used for both the geometry and MM-PBSA")
 q.add_argument("--workdir", default=".")
 q.set_defaults(f=prepare)
 q = s.add_parser("diff")
