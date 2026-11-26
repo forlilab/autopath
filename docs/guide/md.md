@@ -43,3 +43,9 @@ md.run(state_file=f"{eq}/checkpoint_equil_{sys_name}.xml",    # portable state X
 | Enough frames for RMSF | Choose `save_freq` so the run gives at least 100 frames |
 
 The example [`05_VanillaMD`](https://github.com/forlilab/autopath/tree/develop/examples/05_VanillaMD) wraps this with the standard analysis.
+
+## Seed states for steered MD
+
+`md.run(..., seed_every=1.0)` saves a portable state every 1 ns (`seed_every` is in ns) as `MD_<run_id>_seed_01.xml`, `_seed_02.xml`, and so on. A trailing partial interval writes no seed. Each file loads with `run(state_file=...)`.
+
+Starting each pull from a different seed gives replicas different conformations, not only different velocities. One long run replaces many equilibration jobs.

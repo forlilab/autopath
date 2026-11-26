@@ -84,6 +84,7 @@ class VanillaMD:
         run_id: str = None,
         MD_time: int = 10,
         restart_velocities: bool = False,
+        seed_every: float = None,
     ):
         """Run a production MD simulation.
 
@@ -112,6 +113,10 @@ class VanillaMD:
         restart_velocities : bool, optional
             When True, reassign velocities from a Maxwell–Boltzmann
             distribution at ``temperature`` after loading the initial state.
+        seed_every : float, optional
+            Nanoseconds between saved states. Writes
+            ``MD_<run_id>_seed_<NN>.xml`` (NN from 01), each loadable via
+            ``state_file``. None writes none.
 
         Returns
         -------
@@ -123,6 +128,12 @@ class VanillaMD:
         start_time = time.monotonic()
 
         MD_steps = math.ceil(MD_time / self.timestep.value_in_unit(openmmunit.picoseconds) * 1000.0)
+
+        seed_steps = None
+        if seed_every is not None:
+            seed_steps = round(seed_every / self.timestep.value_in_unit(openmmunit.picoseconds) * 1000.0)
+            if seed_steps < 1:
+                raise ValueError(f"seed_every={seed_every} ns is shorter than one timestep.")
 
         logger.debug("Setting up the integrator..")
         integrator = LangevinMiddleIntegrator(
@@ -180,7 +191,14 @@ class VanillaMD:
             simulation, self.out_dir, f"MD_{run_id}", MD_steps, self.save_freq, self.verbose
         )
 
-        simulation.step(MD_steps)
+        if seed_steps is None:
+            simulation.step(MD_steps)
+        else:
+            n_seeds, remainder = divmod(MD_steps, seed_steps)
+            for i in range(1, n_seeds + 1):
+                simulation.step(seed_steps)
+                simulation.saveState(f"{self.out_dir}/MD_{run_id}_seed_{i:02d}.xml")
+            simulation.step(remainder)
 
         final_positions = simulation.context.getState(getPositions=True).getPositions()
         # Persist correct box vectors to the PDB so downstream tools read the right unit cell.
