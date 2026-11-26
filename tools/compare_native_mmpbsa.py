@@ -8,8 +8,16 @@ Submit the printed batch script yourself; nothing is run here.
 ``diff``: parse the finished ``FINAL_RESULTS_mmpbsa.dat`` and compare its
 DELTA TOTAL with the reference value.
 
-The native path reads an uncentred box-frame trajectory, so no receptor
-selection is passed: mctrdz is the absolute membrane z.
+This tool measures mctrdz on the raw, uncentred trajectory, so no receptor
+selection is passed: mctrdz is the absolute box-frame z. That is only right
+for a trajectory that is not centred on the receptor.
+
+BLOCKED (C1): MMPBSA.py does not score the raw frame. With a solvated prmtop
+(always the case here) make_trajs.py autoimages before stripping
+(MMPBSA_mods/make_trajs.py:61-66), and rms() returns early when memopt != 0
+(make_trajs.py:735-740), so nothing re-references the coordinates. The
+measured mctrdz is therefore not established as the scored frame. ``prepare``
+refuses unless --accept-unvalidated-frame is given.
 """
 import argparse
 import os
@@ -22,8 +30,9 @@ import autopath
 from autopath.ap_PLIP import ProteinLigandAnalyzer
 
 try:
-    from autopath.analysis.membrane_geometry import (amber_frame_range,
-                                                 measure_membrane_geometry)
+    from autopath.analysis.membrane_geometry import (DEFAULT_LIPID_SELECTION,
+                                                     amber_frame_range,
+                                                     measure_membrane_geometry)
 except ImportError:
     sys.exit("autopath.analysis.membrane_geometry not importable: the installed autopath "
              "predates it. Run from the worktree root with PYTHONPATH=$PWD "
@@ -33,6 +42,13 @@ TEMPLATE = os.path.join(os.path.dirname(autopath.__file__), "data", "mmpbsa_memb
 
 
 def prepare(a):
+    if not a.accept_unvalidated_frame:
+        sys.exit("refusing to prepare: open question C1. MMPBSA.py scores an "
+                 "autoimaged frame (make_trajs.py:61-66, no RMS fit afterwards "
+                 "with memopt != 0, make_trajs.py:735-740), so no mctrdz measured "
+                 "on the raw trajectory is established as correct and the energies "
+                 "would be plausible but unvalidated. Resolve it with a keep_files=1 "
+                 "run, or pass --accept-unvalidated-frame to proceed knowingly.")
     u = mda.Universe(a.prmtop, a.traj)
     frames, amber = None, None
     if a.slice:
@@ -77,15 +93,17 @@ def diff(a):
 
 p = argparse.ArgumentParser(description=__doc__)
 s = p.add_subparsers(dest="cmd", required=True)
-q = s.add_parser("prepare", help="defaults (--strip, --lipid-selection) assume POPC (resname POP)")
+q = s.add_parser("prepare", help="defaults (--strip, --lipid-selection) assume POPC (resname POP/DOP/DLP/DMP/DPP)")
 q.add_argument("sysname"); q.add_argument("prmtop"); q.add_argument("traj")
 q.add_argument("--ligand-amber", required=True)
 q.add_argument("--ligand-mda", required=True)
-q.add_argument("--strip", default=":POP:HOH:WAT:NA:CL:K:MG")
-q.add_argument("--lipid-selection", default="resname POP and name P")
+q.add_argument("--strip", default=":POP:DOP:DLP:DMP:DPP:HOH:WAT:NA:CL:K:MG")
+q.add_argument("--lipid-selection", default=DEFAULT_LIPID_SELECTION)
 q.add_argument("--slice", type=int, nargs=3, metavar=("START", "END", "STEP"),
                help="0-based, end-exclusive (Python); converted to 1-based inclusive for MMPBSA.py")
 q.add_argument("--workdir", default=".")
+q.add_argument("--accept-unvalidated-frame", action="store_true",
+               help="proceed although the frame MMPBSA.py scores is unvalidated (C1)")
 q.set_defaults(f=prepare)
 q = s.add_parser("diff")
 q.add_argument("results", help="FINAL_RESULTS_mmpbsa.dat")
