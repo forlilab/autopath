@@ -1,5 +1,8 @@
+import glob
 import os
 import logging
+import shutil
+import subprocess
 import tempfile
 import warnings
 import requests
@@ -12,6 +15,7 @@ import numpy as np
 import MDAnalysis as mda
 import openmm.app as app
 from openmm.app import Modeller
+import openmm.unit as openmmunit
 from pdbfixer.pdbfixer import PDBFixer
 
 from pymol import cmd
@@ -1137,3 +1141,310 @@ def normalize_ids_for_pdb(topology, warn: bool = True) -> dict:
             n_renum, n_rechain)
     return {"residues": res_map, "chains": chain_map,
             "n_renumbered": n_renum, "n_rechained": n_rechain}
+
+
+# --------------------------------------------------------------------------
+# Membrane orientation
+# --------------------------------------------------------------------------
+
+_AMINO = frozenset(
+    "ALA ARG ASN ASP CYS CYX GLN GLU GLY HIS HID HIE HIP ILE LEU LYS LYN MET PHE "
+    "PRO SER THR TRP TYR VAL ASH GLH CYM HYP ACE NME NMA".split()
+)
+# Amber names plus the CHARMM histidine/tyrosine variants.
+_PROTEIN_RESIDUES = _AMINO | frozenset("HSD HSE HSP TYM".split())
+_MIN_MATCHED_CA = 10
+_FIT_RMSD_TOL_NM = 0.01
+_PPM_TIMEOUT_S = 900
+_Z = np.array([0.0, 0.0, 1.0])
+
+
+class OrientationError(RuntimeError):
+    """PPM could not produce a transform worth applying."""
+
+
+def _kabsch_rotation(x, ref):
+    """Rotation R minimising ``|R(x - mean(x)) - (ref - mean(ref))|``."""
+    xc = np.asarray(x, float) - np.mean(x, axis=0)
+    yc = np.asarray(ref, float) - np.mean(ref, axis=0)
+    u, _, vt = np.linalg.svd(xc.T @ yc)
+    d = np.sign(np.linalg.det(vt.T @ u.T))
+    return vt.T @ np.diag([1.0, 1.0, d]) @ u.T
+
+
+def _rotation_angle_deg(rotation):
+    """Rotation angle in degrees of a 3x3 rotation matrix."""
+    from scipy.spatial.transform import Rotation
+    # Quaternion magnitude: arccos of the trace loses precision near 0.
+    return float(np.degrees(Rotation.from_matrix(np.asarray(rotation, float)).magnitude()))
+
+
+def _packmol_memgen_dir():
+    """Return the installed packmol_memgen directory, or None."""
+    try:
+        import importlib.util
+        spec = importlib.util.find_spec("packmol_memgen")
+    except (ImportError, ValueError):
+        return None
+    if spec is None or not spec.submodule_search_locations:
+        return None
+    return list(spec.submodule_search_locations)[0]
+
+
+def _find_ppm():
+    """Return a usable ``immers`` binary, or None.
+
+    ``AUTOPATH_PPM`` is checked first; the ``immers`` shipped with packmol-memgen
+    fails on every membrane run.
+    """
+    candidates = [os.environ.get("AUTOPATH_PPM"), shutil.which("immers")]
+    amberhome = os.environ.get("AMBERHOME")
+    if amberhome:
+        candidates.append(os.path.join(amberhome, "bin", "immers"))
+    pkg = _packmol_memgen_dir()
+    if pkg:
+        candidates.append(os.path.join(pkg, "lib", "ppm3", "immers"))
+    for candidate in candidates:
+        if candidate and os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
+def _find_res_lib(ppm_path):
+    """Return a non-empty ``res.lib``, or None.
+
+    Non-empty is required: Fortran opens a missing file with ``status='unknown'``,
+    creating it empty, and PPM then runs without residue data and exits 0.
+    """
+    candidates = [os.path.join(os.path.dirname(ppm_path), "res.lib")]
+    pkg = _packmol_memgen_dir()
+    if pkg:
+        candidates.append(os.path.join(pkg, "lib", "ppm3", "res.lib"))
+    amberhome = os.environ.get("AMBERHOME")
+    if amberhome:
+        candidates.extend(glob.glob(os.path.join(
+            amberhome, "lib", "python*", "site-packages",
+            "packmol_memgen", "lib", "ppm3", "res.lib")))
+    for candidate in candidates:
+        if os.path.isfile(candidate) and os.path.getsize(candidate) > 0:
+            return candidate
+    return None
+
+
+def _write_ppm_input(topology, positions_nm, path):
+    """Write a protein-only, hydrogen-free PDB for PPM; return its sorted chain IDs.
+
+    Water is dropped because OpenMM writes ``HOH`` as ATOM records, which would put
+    water chains in the chain list. Ligands are dropped so they cannot pull the
+    hydrophobic belt off the protein.
+    """
+    modeller = Modeller(topology, np.asarray(positions_nm, float) * openmmunit.nanometer)
+    drop = [r for r in modeller.topology.residues() if r.name not in _PROTEIN_RESIDUES]
+    if drop:
+        modeller.delete(drop)
+    hydrogens = [a for a in modeller.topology.atoms()
+                 if a.element is not None and a.element.symbol == "H"]
+    if hydrogens:
+        modeller.delete(hydrogens)
+    if modeller.topology.getNumAtoms() == 0:
+        raise OrientationError("no protein atoms to send to PPM")
+    app.PDBFile.writeFile(modeller.topology, modeller.positions, path, keepIds=True)
+    return sorted({c.id.strip() for c in modeller.topology.chains() if c.id.strip()})
+
+
+def _ca_map(pdb_path):
+    """Return ``{(chain, resSeq, icode): xyz_nm}`` for CA atoms, read by column.
+
+    Keyed, not indexed: PPM does not return every record. Altlocs other than A are
+    skipped so a residue is not matched against another conformer of itself.
+    """
+    out = {}
+    with open(pdb_path) as handle:
+        for line in handle:
+            if not line.startswith(("ATOM", "HETATM")):
+                continue
+            if line[12:16].strip() != "CA" or line[16] not in (" ", "A"):
+                continue
+            if line[17:20].strip() == "DUM":
+                continue
+            out[(line[21], line[22:26].strip(), line[26])] = np.array(
+                [float(line[30:38]), float(line[38:46]), float(line[46:54])]) / 10.0
+    return out
+
+
+def _recover_transform(input_pdb, output_pdb):
+    """Recover the rigid transform PPM applied, by superposing matched CA atoms.
+
+    Returns
+    -------
+    tuple
+        ``(rotation, translation, rmsd)`` with ``new = old @ rotation.T + translation``,
+        translation and rmsd in nm.
+
+    Raises
+    ------
+    OrientationError
+        Too few matched CA atoms, or the structure was bent or mirrored.
+    """
+    before, after = _ca_map(input_pdb), _ca_map(output_pdb)
+    shared = sorted(set(before) & set(after))
+    if len(shared) < _MIN_MATCHED_CA:
+        raise OrientationError(
+            f"PPM returned {len(shared)} matchable CA atoms (need {_MIN_MATCHED_CA}); it "
+            "dropped, renamed or renumbered the structure")
+    x = np.array([before[k] for k in shared])
+    y = np.array([after[k] for k in shared])
+
+    rotation = _kabsch_rotation(x, y)
+    xc = (x - x.mean(axis=0)) @ rotation.T
+    rmsd = float(np.sqrt(((xc - (y - y.mean(axis=0))) ** 2).sum(axis=1).mean()))
+    if rmsd > _FIT_RMSD_TOL_NM:
+        raise OrientationError(
+            f"PPM did not move the structure rigidly: superposition RMSD {rmsd:.3f} nm "
+            f"> {_FIT_RMSD_TOL_NM} nm")
+    if np.linalg.det(rotation) <= 0 or not np.allclose(
+            rotation @ rotation.T, np.eye(3), atol=1e-6):
+        raise OrientationError("PPM implied a reflection rather than a rotation")
+    return rotation, -x.mean(axis=0) @ rotation.T + y.mean(axis=0), rmsd
+
+
+def _dum_z_angstrom(pdb_path):
+    """Return z (A) of every ``DUM`` boundary atom in a PPM output PDB.
+
+    Parsed by hand: PPM's DUM records are truncated and MDAnalysis mis-reads them.
+    """
+    zs = []
+    with open(pdb_path) as handle:
+        for line in handle:
+            if not line.startswith(("ATOM", "HETATM")) or line[17:20].strip() != "DUM":
+                continue
+            try:
+                zs.append(float(line[46:54]))
+            except ValueError:
+                floats = []
+                for tok in line[30:].split():
+                    try:
+                        floats.append(float(tok))
+                    except ValueError:
+                        break
+                if len(floats) < 3:
+                    raise OrientationError(f"unreadable PPM DUM record: {line.rstrip()!r}")
+                zs.append(floats[2])
+    return zs
+
+
+def orient_to_membrane(pdb_in, pdb_out, n_term="in", work_dir=None):
+    """Rotate a membrane protein upright with PPM and write the result.
+
+    The transform is recovered by superposing PPM's output onto the input over
+    matched CA atoms, then applied to every atom of ``pdb_in`` (water, ligands and
+    ions included). PPM's own reported normal is never read.
+
+    Parameters
+    ----------
+    pdb_in : str
+        Input PDB.
+    pdb_out : str
+        Oriented PDB, written without a unit cell. Not written if no move is needed.
+    n_term : {"in", "out"}
+        Side of the membrane the N-terminus is on; sets the sign of z.
+    work_dir : str, optional
+        Where ``ppm.log`` is written. Defaults to the current directory.
+
+    Returns
+    -------
+    dict
+        ``rotation`` (3x3 nested list), ``translation`` (length-3 list, A),
+        ``thickness_A``, ``tilt_deg`` (angle between membrane normal and z) and
+        ``applied``. Convention: ``new = old @ rotation.T + translation``.
+
+    Raises
+    ------
+    ValueError
+        ``n_term`` is not ``"in"`` or ``"out"``.
+    OrientationError
+        PPM or its res.lib is missing, or PPM failed or returned an unusable result.
+    """
+    if n_term not in ("in", "out"):
+        raise ValueError(f"n_term must be 'in' or 'out', got {n_term!r}")
+    work_dir = work_dir or "."
+    os.makedirs(work_dir, exist_ok=True)
+
+    exe = _find_ppm()
+    if exe is None:
+        raise OrientationError(
+            "no usable PPM 'immers' binary found. Set AUTOPATH_PPM to a working build; "
+            "see docs/install.md.")
+    res_lib = _find_res_lib(exe)
+    if res_lib is None:
+        raise OrientationError(
+            "found 'immers' but no non-empty res.lib; PPM would run with an empty "
+            "residue dictionary and still exit 0")
+
+    pdb = app.PDBFile(pdb_in)
+    positions = np.array(pdb.positions.value_in_unit(openmmunit.nanometer))
+
+    # PPM writes fixed filenames, so give it a private directory (no os.chdir).
+    tmp = tempfile.mkdtemp(prefix="ppm_", dir=work_dir)
+    try:
+        ppm_pdb = os.path.join(tmp, "ppm3tmp.pdb")
+        chains = _write_ppm_input(pdb.topology, positions, ppm_pdb)
+        shutil.copy(res_lib, os.path.join(tmp, "res.lib"))
+        inp = os.path.join(tmp, "ppm.inp")
+        with open(inp, "w") as handle:
+            handle.write("2\nno\nppm3tmp.pdb\n1\n    \nplanar\n{}\n{}\n".format(
+                n_term, ",".join(chains)))
+
+        log_path = os.path.join(work_dir, "ppm.log")
+        try:
+            with open(inp) as stdin, open(log_path, "w") as stdout:
+                subprocess.run([exe], cwd=tmp, stdin=stdin, stdout=stdout,
+                               stderr=subprocess.STDOUT, timeout=_PPM_TIMEOUT_S,
+                               check=False)
+        except subprocess.TimeoutExpired as exc:
+            raise OrientationError(f"PPM timed out after {_PPM_TIMEOUT_S} s") from exc
+        except OSError as exc:
+            raise OrientationError(f"could not run {exe}: {exc}") from exc
+
+        with open(log_path, errors="replace") as handle:
+            log = handle.read()
+        if "Peripheral protein" in log:
+            raise OrientationError(
+                "PPM says this is a peripheral protein; addMembrane cannot place a "
+                "monotopic protein meaningfully")
+        ppm_out = os.path.join(tmp, "ppm3tmpout.pdb")
+        if not os.path.isfile(ppm_out):
+            raise OrientationError(
+                f"PPM wrote no output. Log tail: {' '.join(log.split()[-40:])}")
+
+        dum_z = _dum_z_angstrom(ppm_out)
+        if len(dum_z) < 2:
+            raise OrientationError(
+                f"PPM output has {len(dum_z)} DUM boundary atoms (need 2); cannot "
+                "read the membrane thickness")
+        thickness = float(max(dum_z) - min(dum_z))
+        rotation, translation_nm, _ = _recover_transform(ppm_pdb, ppm_out)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    # No z re-centring: PPM places its boundary planes symmetric about z=0, as addMembrane does.
+    tilt = float(np.degrees(np.arccos(np.clip(rotation[2, 2], -1.0, 1.0))))
+    result = {
+        "rotation": rotation.tolist(),
+        "translation": (translation_nm * 10.0).tolist(),
+        "thickness_A": thickness,
+        "tilt_deg": tilt,
+        "applied": False,
+    }
+    # A pure shift or spin about z still matters, so only skip an identity transform.
+    if _rotation_angle_deg(rotation) < 0.01 and float(np.abs(translation_nm).max()) < 1e-4:
+        logger.info("Structure already upright in the membrane frame; nothing written.")
+        return result
+
+    moved = positions @ rotation.T + translation_nm
+    pdb.topology.setPeriodicBoxVectors(None)  # a rotation invalidates the old cell
+    with open(pdb_out, "w") as handle:
+        app.PDBFile.writeFile(pdb.topology, moved * openmmunit.nanometer, handle, keepIds=True)
+    result["applied"] = True
+    logger.info(f"Rotated {tilt:.1f} deg onto the membrane normal; wrote {pdb_out}.")
+    return result
