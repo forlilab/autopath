@@ -10,8 +10,12 @@ from autopath.analysis.membrane_geometry import measure_membrane_geometry
 
 
 def _slab_universe(lipid_z_centre=0.0, receptor_z_centre=0.0, half_thickness=18.0,
-                   lipid_xy_centre=(10.0, -5.0), lipid_z_per_frame=None):
-    """Lipid slab (resname POP) plus a small protein blob.
+                   lipid_xy_centre=(10.0, -5.0), lipid_z_per_frame=None,
+                   leaflet_spread=(0.5, 0.5)):
+    """Two phosphorus leaflets (resname POP, name P) plus a small protein blob.
+
+    ``leaflet_spread`` is the half-width of each leaflet's z spread (lower,
+    upper); each leaflet's mean z stays at its plane.
 
     The slab is wide in x/y and thin in z, with an x/y offset distinct from z,
     so an axis mix-up changes the answer. ``lipid_z_per_frame`` gives one
@@ -22,7 +26,8 @@ def _slab_universe(lipid_z_centre=0.0, receptor_z_centre=0.0, half_thickness=18.
     lip = np.column_stack([
         rng.uniform(-30, 30, n_lip) + lipid_xy_centre[0],
         rng.uniform(-30, 30, n_lip) + lipid_xy_centre[1],
-        np.linspace(-half_thickness, half_thickness, n_lip),
+        np.r_[half_thickness * -1 + np.linspace(-leaflet_spread[0], leaflet_spread[0], n_lip // 2),
+              half_thickness + np.linspace(-leaflet_spread[1], leaflet_spread[1], n_lip // 2)],
     ])
     prot = rng.normal(0, 2.0, (n_prot, 3))
     prot[:, 2] += receptor_z_centre - prot[:, 2].mean()
@@ -66,6 +71,25 @@ def test_centred_frame_value_is_lipid_minus_receptor():
 def test_thickness_spans_the_hydrophobic_core():
     u = _slab_universe(lipid_z_centre=0.0, half_thickness=18.0)
     assert measure_membrane_geometry(u)["mthick_A"] == pytest.approx(36.0, abs=1.0)
+
+
+def test_thickness_is_leaflet_mean_separation_not_extent():
+    """Unequal leaflet spreads separate the mean-based estimator from min-to-max."""
+    u = _slab_universe(half_thickness=18.0, leaflet_spread=(0.5, 8.0))
+    # min-to-max would give 36 + 8.5
+    assert measure_membrane_geometry(u)["mthick_A"] == pytest.approx(36.0, abs=0.5)
+
+
+def test_default_selection_is_phosphorus_only():
+    """Non-phosphorus lipid atoms must not move the leaflet means."""
+    u = _slab_universe(half_thickness=18.0)
+    tail = u.atoms[:20]   # lower-leaflet atoms, renamed and moved toward the core
+    tail.names = "C21"
+    pos = u.atoms.positions
+    pos[:20, 2] += 15.0
+    u.atoms.positions = pos
+    assert measure_membrane_geometry(u)["mthick_A"] == pytest.approx(36.0, abs=0.5)
+    assert abs(measure_membrane_geometry(u, lipid_selection="resname POP")["mthick_A"] - 36.0) > 0.5
 
 
 def test_thickness_independent_of_frame_convention():

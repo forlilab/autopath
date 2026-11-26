@@ -82,8 +82,7 @@ import MDAnalysis as mda
 from autopath.analysis.membrane_geometry import measure_membrane_geometry
 
 u = mda.Universe(f"{sys_dir}/system.prmtop", traj)
-# thickness is the z extent of the selection: use tail carbons for the hydrophobic core
-geom = measure_membrane_geometry(u, lipid_selection="resname POP and name C2* C3*",
+geom = measure_membrane_geometry(u, lipid_selection="resname POP and name P",   # the default
                                  receptor_selection="protein")   # drop it for a box-frame trajectory
 print(geom)   # mctrdz_A, mthick_A, n_frames
 

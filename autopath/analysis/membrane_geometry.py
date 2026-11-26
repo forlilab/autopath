@@ -2,9 +2,12 @@
 import numpy as np
 
 
-def measure_membrane_geometry(universe, lipid_selection="resname POP",
+def measure_membrane_geometry(universe, lipid_selection="resname POP and name P",
                               receptor_selection=None, frames=None):
     """Measure the membrane centre and thickness along z.
+
+    ``mctrdz`` is the mean z of the selection, ``c``; it shifts if the leaflets
+    hold unequal atom counts. ``mthick`` is ``mean(z > c) - mean(z < c)``.
 
     ``mctrdz`` depends on the frame of the trajectory given to ``MMPBSA.py``.
     It must be measured in that same frame: pass ``receptor_selection`` if the
@@ -16,8 +19,9 @@ def measure_membrane_geometry(universe, lipid_selection="resname POP",
     universe : MDAnalysis.Universe
         System with trajectory.
     lipid_selection : str
-        Atoms defining the membrane. ``mthick`` is the z extent of this
-        selection, so select the hydrophobic core atoms if that is wanted.
+        Reference atoms of the membrane, by default the lipid phosphorus.
+        Selecting whole residues puts each leaflet mean mid-leaflet and
+        underestimates ``mthick``.
     receptor_selection : str, optional
         If given, ``mctrdz`` is the lipid centre minus the geometric centre of
         this selection (receptor-centred frame). Otherwise it is the absolute z.
@@ -46,11 +50,12 @@ def measure_membrane_geometry(universe, lipid_selection="resname POP",
     centres, thicknesses = [], []
     for _ in universe.trajectory[frames if frames is not None else slice(None)]:
         z = lipid.positions[:, 2]
-        centre = z.mean()
+        c = z.mean()
+        thicknesses.append(z[z > c].mean() - z[z < c].mean())
+        centre = c
         if receptor is not None:
             centre -= receptor.center_of_geometry()[2]
         centres.append(centre)
-        thicknesses.append(z.max() - z.min())
     if not centres:
         raise ValueError(f"frames {frames!r} selected no frames")
     return {"mctrdz_A": float(np.mean(centres)),
