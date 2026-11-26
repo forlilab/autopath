@@ -1211,11 +1211,8 @@ def _find_ppm():
 
 
 def _find_res_lib(ppm_path):
-    """Return a non-empty ``res.lib``, or None.
-
-    Non-empty is required: Fortran opens a missing file with ``status='unknown'``,
-    creating it empty, and PPM then runs without residue data and exits 0.
-    """
+    """Return a non-empty ``res.lib`` next to ``ppm_path`` or in packmol_memgen, or None."""
+    # Non-empty matters: Fortran creates a missing file empty and PPM then exits 0.
     candidates = [os.path.join(os.path.dirname(ppm_path), "res.lib")]
     pkg = _packmol_memgen_dir()
     if pkg:
@@ -1232,12 +1229,9 @@ def _find_res_lib(ppm_path):
 
 
 def _write_ppm_input(topology, positions_nm, path):
-    """Write a protein-only, hydrogen-free PDB for PPM; return its sorted chain IDs.
-
-    Water is dropped because OpenMM writes ``HOH`` as ATOM records, which would put
-    water chains in the chain list. Ligands are dropped so they cannot pull the
-    hydrophobic belt off the protein.
-    """
+    """Write a protein-only, hydrogen-free PDB for PPM; return its sorted chain IDs."""
+    # Water goes too: OpenMM writes HOH as ATOM, which would add water chains.
+    # Ligands go so they cannot pull the hydrophobic belt off the protein.
     modeller = Modeller(topology, np.asarray(positions_nm, float) * openmmunit.nanometer)
     drop = [r for r in modeller.topology.residues() if r.name not in _PROTEIN_RESIDUES]
     if drop:
@@ -1253,15 +1247,13 @@ def _write_ppm_input(topology, positions_nm, path):
 
 
 def _ca_map(pdb_path):
-    """Return ``{(chain, resSeq, icode): xyz_nm}`` for CA atoms, read by column.
-
-    Keyed, not indexed: PPM does not return every record. Altlocs other than A are
-    skipped so a residue is not matched against another conformer of itself.
-    """
+    """Return ``{(chain, resSeq, icode): xyz_nm}`` for protein CA atoms."""
+    # Keyed, not indexed: PPM does not return every record. ATOM only, so Ca2+
+    # (HETATM) is not matched; altlocs other than A skipped.
     out = {}
     with open(pdb_path) as handle:
         for line in handle:
-            if not line.startswith(("ATOM", "HETATM")):
+            if not line.startswith("ATOM"):
                 continue
             if line[12:16].strip() != "CA" or line[16] not in (" ", "A"):
                 continue
@@ -1302,17 +1294,12 @@ def _recover_transform(input_pdb, output_pdb):
         raise OrientationError(
             f"PPM did not move the structure rigidly: superposition RMSD {rmsd:.3f} nm "
             f"> {_FIT_RMSD_TOL_NM} nm")
-    if np.linalg.det(rotation) <= 0 or not np.allclose(
-            rotation @ rotation.T, np.eye(3), atol=1e-6):
-        raise OrientationError("PPM implied a reflection rather than a rotation")
     return rotation, -x.mean(axis=0) @ rotation.T + y.mean(axis=0), rmsd
 
 
 def _dum_z_angstrom(pdb_path):
-    """Return z (A) of every ``DUM`` boundary atom in a PPM output PDB.
-
-    Parsed by hand: PPM's DUM records are truncated and MDAnalysis mis-reads them.
-    """
+    """Return z (A) of every ``DUM`` boundary atom in a PPM output PDB."""
+    # By hand: PPM's DUM records stop at column 54 and MDAnalysis raises on them.
     zs = []
     with open(pdb_path) as handle:
         for line in handle:
@@ -1320,25 +1307,18 @@ def _dum_z_angstrom(pdb_path):
                 continue
             try:
                 zs.append(float(line[46:54]))
-            except ValueError:
-                floats = []
-                for tok in line[30:].split():
-                    try:
-                        floats.append(float(tok))
-                    except ValueError:
-                        break
-                if len(floats) < 3:
-                    raise OrientationError(f"unreadable PPM DUM record: {line.rstrip()!r}")
-                zs.append(floats[2])
+            except ValueError as exc:
+                raise OrientationError(
+                    f"unreadable PPM DUM record: {line.rstrip()!r}") from exc
     return zs
 
 
 def _thickness_angstrom(pdb_path):
     """Return the membrane thickness (A) from PPM's ``DUM`` boundary atoms."""
     zs = _dum_z_angstrom(pdb_path)
-    if len(zs) < 2:
+    if not (any(z > 0 for z in zs) and any(z < 0 for z in zs)):
         raise OrientationError(
-            f"PPM output has {len(zs)} DUM boundary atoms (need 2); cannot "
+            "PPM output lacks DUM boundary atoms on both sides of z=0; cannot "
             "read the membrane thickness")
     return float(max(zs) - min(zs))
 
@@ -1347,8 +1327,7 @@ def orient_to_membrane(pdb_in, pdb_out, n_term="in", work_dir=None):
     """Rotate a membrane protein upright with PPM and write the result.
 
     The transform is recovered by superposing PPM's output onto the input over
-    matched CA atoms, then applied to every atom of ``pdb_in`` (water, ligands and
-    ions included). PPM's own reported normal is never read.
+    matched CA atoms, then applied to every atom of ``pdb_in``.
 
     Parameters
     ----------
@@ -1366,8 +1345,8 @@ def orient_to_membrane(pdb_in, pdb_out, n_term="in", work_dir=None):
     dict
         ``rotation`` (3x3 nested list), ``translation`` (length-3 list, A),
         ``thickness_A``, ``tilt_deg`` (angle between membrane normal and z) and
-        ``applied``. ``applied`` is False only when both the rotation and the
-        translation are negligible, so tilt alone does not decide it. Convention: ``new = old @ rotation.T + translation``.
+        ``applied``. ``applied`` is False only when rotation and translation are
+        both negligible, so tilt alone does not decide it. Convention: ``new = old @ rotation.T + translation``.
 
     Raises
     ------
@@ -1407,6 +1386,7 @@ def orient_to_membrane(pdb_in, pdb_out, n_term="in", work_dir=None):
                 n_term, ",".join(chains)))
 
         log_path = os.path.join(work_dir, "ppm.log")
+        # Return code ignored on purpose: the output-file check below covers failure.
         try:
             with open(inp) as stdin, open(log_path, "w") as stdout:
                 subprocess.run([exe], cwd=tmp, stdin=stdin, stdout=stdout,

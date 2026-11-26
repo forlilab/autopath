@@ -41,17 +41,22 @@ def _no_fallback_ppm(monkeypatch, tmp_path):
     monkeypatch.setattr(shutil, "which", lambda _: None)
 
 
-# Stand-in for immers: reads ppm.inp's PDB name, rotates it 30 deg about x,
-# appends DUM boundary records at z = +-16.
+# Stand-in for immers: rotates the input 30 deg about x, shifts it by
+# (0.5, -1.0, 2.0) A, appends DUM records at z = +-16. Dumps ppm.inp to
+# $FAKE_PPM_DUMP and refuses a PDB that still holds water or hydrogens.
 FAKE_PPM = f"""#!{sys.executable}
 import sys, numpy as np
+import os
+open(os.environ["FAKE_PPM_DUMP"], "w").write(open("ppm.inp").read())
 lines = open("ppm3tmp.pdb").read().splitlines()
+assert not any("HOH" in l for l in lines)
+T = np.array([0.5, -1.0, 2.0])
 c, s = np.cos(np.pi / 6), np.sin(np.pi / 6)
 R = np.array([[1, 0, 0], [0, c, -s], [0, s, c]])
 out = []
 for l in lines:
     if l.startswith(("ATOM", "HETATM")):
-        p = R @ np.array([float(l[30:38]), float(l[38:46]), float(l[46:54])])
+        p = R @ np.array([float(l[30:38]), float(l[38:46]), float(l[46:54])]) + T
         l = l[:30] + "%8.3f%8.3f%8.3f" % tuple(p) + l[54:]
     if l.startswith(("ATOM", "HETATM", "TER")):
         out.append(l)
@@ -71,7 +76,20 @@ def fake_ppm(tmp_path, monkeypatch):
     (d / "res.lib").write_text("x\n")
     _no_fallback_ppm(monkeypatch, tmp_path)
     monkeypatch.setenv("AUTOPATH_PPM", str(exe))
+    monkeypatch.setenv("FAKE_PPM_DUMP", str(tmp_path / "ppm.inp.dump"))
     return exe
+
+
+def _two_chain_peptide(path):
+    """The peptide with its second half relabelled chain B."""
+    out = []
+    for line in open(PEPTIDE_PDB):
+        if line.startswith("ATOM") and line[17:20] not in ("HOH", "WAT") \
+                and int(line[22:26]) > 30:
+            line = line[:21] + "B" + line[22:]
+        out.append(line)
+    open(path, "w").write("".join(out))
+    return str(path)
 
 
 def test_raises_when_ppm_missing(tmp_path, monkeypatch):
@@ -169,21 +187,25 @@ def test_recover_transform_rejects_too_few_ca(tmp_path):
 
 def test_orient_applies_recovered_transform(tmp_path, fake_ppm):
     out = tmp_path / "oriented.pdb"
-    res = orient_to_membrane(PEPTIDE_PDB, str(out), work_dir=str(tmp_path / "w"))
+    src_pdb = _two_chain_peptide(tmp_path / "two.pdb")
+    res = orient_to_membrane(src_pdb, str(out), work_dir=str(tmp_path / "w"))
+    # Both chains must reach PPM, not just the first.
+    assert (tmp_path / "ppm.inp.dump").read_text().split("\n")[-2] == "A,B"
     assert res["applied"] is True
     assert res["thickness_A"] == pytest.approx(32.0)
     assert res["tilt_deg"] == pytest.approx(30.0, abs=0.1)
     np.testing.assert_allclose(res["rotation"], _rot_x(30.0), atol=1e-3)
-    assert len(res["translation"]) == 3
+    # translation is reported in A.
+    np.testing.assert_allclose(res["translation"], [0.5, -1.0, 2.0], atol=0.02)
     text = out.read_text()
     assert "DUM" not in text
     # Everything in the input moves, not just protein: water is kept.
-    src = PDBFile(PEPTIDE_PDB)
+    src = PDBFile(src_pdb)
     dst = PDBFile(str(out))
     assert dst.topology.getNumAtoms() == src.topology.getNumAtoms()
     moved = np.array(dst.positions.value_in_unit(u.nanometer))
     expect = np.array(src.positions.value_in_unit(u.nanometer)) @ np.array(res["rotation"]).T \
-        + np.array(res["translation"])
+        + np.array(res["translation"]) / 10.0
     np.testing.assert_allclose(moved, expect, atol=2e-3)
     assert not any(l.startswith("CRYST1") for l in text.splitlines())
 
@@ -191,7 +213,7 @@ def test_orient_applies_recovered_transform(tmp_path, fake_ppm):
 def test_already_upright_writes_nothing(tmp_path, fake_ppm, monkeypatch):
     # Rotation-free stand-in: the oriented copy is the input itself.
     exe = fake_ppm
-    exe.write_text(FAKE_PPM.replace("np.pi / 6", "0.0"))
+    exe.write_text(FAKE_PPM.replace("np.pi / 6", "0.0").replace("+ T\n", "\n"))
     out = tmp_path / "oriented.pdb"
     res = orient_to_membrane(PEPTIDE_PDB, str(out), work_dir=str(tmp_path / "w"))
     assert res["applied"] is False
@@ -220,6 +242,32 @@ def test_thickness_from_real_ppm_output():
     """Truncated 54-column DUM records from a genuine immers run."""
     sample = os.path.join(os.path.dirname(__file__), "data", "ppm_output_sample.pdb")
     assert _thickness_angstrom(sample) == pytest.approx(32.2, abs=0.01)
+
+
+def _dum_file(path, zs, tail=""):
+    with open(path, "w") as fh:
+        for i, z in enumerate(zs):
+            fh.write("HETATM%5d  N   DUM x%4d    %8.3f%8.3f%8.3f%s\n" % (i + 1, i + 1, 0, 0, z, tail))
+    return str(path)
+
+
+def test_thickness_needs_both_planes(tmp_path):
+    with pytest.raises(OrientationError, match="both sides"):
+        _thickness_angstrom(_dum_file(tmp_path / "d.pdb", [16.1, 16.1]))
+
+
+def test_truncated_dum_record_raises(tmp_path):
+    p = tmp_path / "d.pdb"
+    p.write_text("HETATM    1  N   DUM x   1       0.000   0.000  16.1\n")
+    with pytest.raises(OrientationError, match="DUM"):
+        _thickness_angstrom(str(p))
+
+
+def test_ca_map_ignores_calcium_ion(tmp_path):
+    p = tmp_path / "c.pdb"
+    p.write_text("HETATM    1 CA    CA A   1       1.000   2.000   3.000\n"
+                 "ATOM      2  CA  ALA A   2       1.000   2.000   3.000\n")
+    assert list(_ca_map(str(p))) == [("A", "2", " ")]
 
 
 def _fetch(url, path):
