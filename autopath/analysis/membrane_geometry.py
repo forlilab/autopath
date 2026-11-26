@@ -63,3 +63,28 @@ def measure_membrane_geometry(universe, lipid_selection="resname POP and name P"
     return {"mctrdz_A": float(np.mean(centres)),
             "mthick_A": float(np.mean(thicknesses)),
             "n_frames": len(centres)}
+
+
+def amber_frame_range(start, stop, step=1):
+    """Convert a 0-based, end-exclusive slice to MMPBSA.py frame settings.
+
+    Parameters
+    ----------
+    start, stop, step : int
+        Python/MDAnalysis slice bounds; all required, ``step`` positive.
+
+    Returns
+    -------
+    tuple of int
+        ``(startframe, endframe, interval)``, 1-based and inclusive.
+
+    Raises
+    ------
+    ValueError
+        If ``start`` is negative, ``stop`` is not above ``start``, or
+        ``step`` is not positive.
+    """
+    if start < 0 or stop <= start or step < 1:
+        raise ValueError(f"invalid slice ({start}, {stop}, {step}): need "
+                         "0 <= start < stop and step >= 1")
+    return start + 1, stop, step

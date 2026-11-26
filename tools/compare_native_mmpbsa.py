@@ -22,7 +22,8 @@ import autopath
 from autopath.ap_PLIP import ProteinLigandAnalyzer
 
 try:
-    from autopath.analysis.membrane_geometry import measure_membrane_geometry
+    from autopath.analysis.membrane_geometry import (amber_frame_range,
+                                                 measure_membrane_geometry)
 except ImportError:
     sys.exit("autopath.analysis.membrane_geometry not importable: the installed autopath "
              "predates it. Run from the worktree root with PYTHONPATH=$PWD "
@@ -33,9 +34,17 @@ TEMPLATE = os.path.join(os.path.dirname(autopath.__file__), "data", "mmpbsa_memb
 
 def prepare(a):
     u = mda.Universe(a.prmtop, a.traj)
-    frames = slice(*a.slice) if a.slice else None
+    frames, amber = None, None
+    if a.slice:
+        try:
+            amber = amber_frame_range(*a.slice)
+        except ValueError as e:
+            sys.exit(str(e))
+        frames = slice(*a.slice)
+        print("geometry 0-based frames:", list(range(len(u.trajectory)))[frames])
+        print("MMPBSA startframe/endframe/interval (1-based, inclusive):", amber)
     geo = measure_membrane_geometry(u, lipid_selection=a.lipid_selection, frames=frames)
-    print(f"box-frame geometry, slice={a.slice}, {geo['n_frames']} frames: {geo}")
+    print(f"box-frame geometry over {geo['n_frames']} frames: {geo}")
     with open(TEMPLATE) as f:
         text = f.read()
     text = text.replace("mctrdz=SET_ME", f"mctrdz={geo['mctrdz_A']:.2f}")
@@ -48,7 +57,7 @@ def prepare(a):
         sysname=a.sysname, prmtop=a.prmtop, traj_fname=a.traj,
         ligand_amber_selection=a.ligand_amber, ligand_mda_selection=a.ligand_mda,
         strip_amber_selection=a.strip, mmpbsa_in=filled,
-        traj_slice=tuple(a.slice) if a.slice else None,
+        traj_slice=amber,
         output_folder=os.path.join(a.workdir, a.sysname))
     print(f"submit with: bash {batch}")
 
@@ -75,7 +84,7 @@ q.add_argument("--ligand-mda", required=True)
 q.add_argument("--strip", default=":POP:HOH:WAT:NA:CL:K:MG")
 q.add_argument("--lipid-selection", default="resname POP and name P")
 q.add_argument("--slice", type=int, nargs=3, metavar=("START", "END", "STEP"),
-               help="frames of the reference; used for both the geometry and MM-PBSA")
+               help="0-based, end-exclusive (Python); converted to 1-based inclusive for MMPBSA.py")
 q.add_argument("--workdir", default=".")
 q.set_defaults(f=prepare)
 q = s.add_parser("diff")
