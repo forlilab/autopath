@@ -1334,7 +1334,8 @@ def orient_to_membrane(pdb_in, pdb_out, n_term="in", work_dir=None):
     pdb_in : str
         Input PDB.
     pdb_out : str
-        Oriented PDB, written without a unit cell. Not written if no move is needed.
+        Oriented PDB, written without a unit cell. Always written, also when
+        no move is needed, so a stale file is never left in place.
     n_term : {"in", "out"}
         Side of the membrane the N-terminus is on; sets the sign of z.
     work_dir : str, optional
@@ -1423,14 +1424,15 @@ def orient_to_membrane(pdb_in, pdb_out, n_term="in", work_dir=None):
         "applied": False,
     }
     # A pure shift or spin about z still matters, so only skip an identity transform.
-    if _rotation_angle_deg(rotation) < 0.01 and float(np.abs(translation_nm).max()) < 1e-4:
-        logger.info("Structure already upright in the membrane frame; nothing written.")
-        return result
-
-    moved = positions @ rotation.T + translation_nm
+    identity = (_rotation_angle_deg(rotation) < 0.01
+                and float(np.abs(translation_nm).max()) < 1e-4)
+    moved = positions if identity else positions @ rotation.T + translation_nm
     pdb.topology.setPeriodicBoxVectors(None)  # a rotation invalidates the old cell
     with open(pdb_out, "w") as handle:
         app.PDBFile.writeFile(pdb.topology, moved * openmmunit.nanometer, handle, keepIds=True)
+    if identity:
+        logger.info(f"Structure already upright in the membrane frame; copied to {pdb_out}.")
+        return result
     result["applied"] = True
     logger.info(f"Rotated {tilt:.1f} deg onto the membrane normal; wrote {pdb_out}.")
     return result

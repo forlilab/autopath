@@ -210,14 +210,17 @@ def test_orient_applies_recovered_transform(tmp_path, fake_ppm):
     assert not any(l.startswith("CRYST1") for l in text.splitlines())
 
 
-def test_already_upright_writes_nothing(tmp_path, fake_ppm, monkeypatch):
+def test_already_upright_still_writes_the_output(tmp_path, fake_ppm, monkeypatch):
     # Rotation-free stand-in: the oriented copy is the input itself.
     exe = fake_ppm
     exe.write_text(FAKE_PPM.replace("np.pi / 6", "0.0").replace("+ T\n", "\n"))
     out = tmp_path / "oriented.pdb"
     res = orient_to_membrane(PEPTIDE_PDB, str(out), work_dir=str(tmp_path / "w"))
     assert res["applied"] is False
-    assert not out.exists()
+    src = PDBFile(PEPTIDE_PDB)
+    dst = PDBFile(str(out))  # a stale or missing file must never stand in for it
+    np.testing.assert_allclose(np.array(dst.positions.value_in_unit(u.nanometer)),
+                               np.array(src.positions.value_in_unit(u.nanometer)), atol=2e-3)
 
 
 def test_peripheral_protein_refused(tmp_path, fake_ppm):
@@ -256,10 +259,13 @@ def test_thickness_needs_both_planes(tmp_path):
         _thickness_angstrom(_dum_file(tmp_path / "d.pdb", [16.1, 16.1]))
 
 
-def test_truncated_dum_record_raises(tmp_path):
+def test_unreadable_dum_z_field_raises(tmp_path):
     p = tmp_path / "d.pdb"
-    p.write_text("HETATM    1  N   DUM x   1       0.000   0.000  16.1\n")
-    with pytest.raises(OrientationError, match="DUM"):
+    # z field (columns 47-54) is cut mid-number: "16.1." does not parse
+    line = "HETATM    1  N   DUM x   1    " + "   0.000   0.000" + "   16.1.\n"
+    assert line[46:54].strip() == "16.1."
+    p.write_text(line)
+    with pytest.raises(OrientationError, match="unreadable PPM DUM record"):
         _thickness_angstrom(str(p))
 
 
