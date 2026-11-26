@@ -3,9 +3,9 @@ use_sander=1,
 #startframe = 1,
 #endframe = 100,
 #interval = 1,
-keep_files=0,
+keep_files=1,
 netcdf=1,
-strip_mask= ":POP:HOH:WAT:NA:CL:K:MG"
+strip_mask= ":POP:DOP:DLP:DMP:DPP:HOH:WAT:NA:CL:K:MG"
 /
 &pb
 ipb=1,

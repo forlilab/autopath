@@ -663,7 +663,7 @@ class ProteinLigandAnalyzer:
                     system_prmtop: str = None,
                     trajectory: str = None,
                     lig_selection: str = None,
-                    strip_selection: str = ":POP:WAT:Na+:Cl-:Mg+:K+:HOH:NA:CL:K:MG",
+                    strip_selection: str = ":POP:DOP:DLP:DMP:DPP:WAT:Na+:Cl-:Mg+:K+:HOH:NA:CL:K:MG",
                     radii: str = 'mbondi2',
                     time: str = "1-0",
                     omp_threads: int = 222,
@@ -712,7 +712,7 @@ class ProteinLigandAnalyzer:
             traj_fname:str=None,
             ligand_amber_selection:str=":UNK",
             ligand_mda_selection:str="resname UNK",
-            strip_amber_selection:str=":POP:HOH:WAT:NA:CL:K:MG",
+            strip_amber_selection:str=":POP:DOP:DLP:DMP:DPP:HOH:WAT:NA:CL:K:MG",
             traj_slice:tuple=None, #(start, end, step)
             persistent_waters_cutoff:float=None,
             mmpbsa_in:str="mmgbsa.in",

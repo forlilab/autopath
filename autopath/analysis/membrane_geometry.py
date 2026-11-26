@@ -2,8 +2,13 @@
 import numpy as np
 
 
-def measure_membrane_geometry(universe, lipid_selection="resname POP and name P",
-                              receptor_selection=None, frames=None):
+LIPID_RESNAMES = "POP DOP DLP DMP DPP"  # residue names of the OpenMM lipid patches
+DEFAULT_LIPID_SELECTION = f"resname {LIPID_RESNAMES} and name P"
+
+
+def measure_membrane_geometry(universe, lipid_selection=DEFAULT_LIPID_SELECTION,
+                              receptor_selection=None, frames=None,
+                              thickness_range=(20.0, 60.0)):
     """Measure the membrane centre and thickness along z.
 
     ``mctrdz`` is the mean z of the selection, ``c``. ``mthick`` is
@@ -12,7 +17,15 @@ def measure_membrane_geometry(universe, lipid_selection="resname POP and name P"
     ``mctrdz`` depends on the frame of the trajectory given to ``MMPBSA.py``.
     It must be measured in that same frame: pass ``receptor_selection`` if the
     trajectory is centred on the receptor, omit it if it is in the box frame.
-    A mismatch gives no error and no warning.
+    A mismatch gives no error and no warning: ``MMPBSA.py`` returns plausible
+    energies computed with the membrane in the wrong place.
+
+    The frame ``MMPBSA.py`` scores is not necessarily the one measured here.
+    With a solvated topology it autoimages the trajectory before stripping,
+    and no RMS fit follows when ``memopt`` is set, so neither the box-frame
+    value nor the lipid-minus-receptor value is established as the one it
+    needs. Do not report membrane MM-PBSA energies until that frame has been
+    checked against a run that keeps its intermediate files.
 
     Parameters
     ----------
@@ -25,6 +38,10 @@ def measure_membrane_geometry(universe, lipid_selection="resname POP and name P"
         this selection (receptor-centred frame). Otherwise it is the absolute z.
     frames : slice, optional
         Frames to average over; all by default.
+    thickness_range : tuple of float
+        Accepted ``(min, max)`` per-frame thickness in Angstrom. A bilayer
+        wrapped across the box boundary or a single-leaflet selection falls
+        outside it and raises.
 
     Returns
     -------
@@ -34,7 +51,8 @@ def measure_membrane_geometry(universe, lipid_selection="resname POP and name P"
     Raises
     ------
     ValueError
-        If a selection or the frame slice matches nothing, or a leaflet is empty.
+        If a selection or the frame slice matches nothing, a leaflet is empty,
+        or a frame's thickness is outside ``thickness_range``.
     """
     lipid = universe.select_atoms(lipid_selection)
     if len(lipid) == 0:
@@ -53,7 +71,12 @@ def measure_membrane_geometry(universe, lipid_selection="resname POP and name P"
         upper, lower = z[z > c], z[z < c]
         if len(upper) == 0 or len(lower) == 0:   # NaN thickness would slip past SET_ME
             raise ValueError(f"lipid selection {lipid_selection!r} has an empty leaflet")
-        thicknesses.append(upper.mean() - lower.mean())
+        thick = upper.mean() - lower.mean()
+        if not thickness_range[0] < thick < thickness_range[1]:
+            raise ValueError(
+                f"implausible membrane thickness {thick:.1f} A (accepted "
+                f"{thickness_range}): wrapped bilayer or single-leaflet selection?")
+        thicknesses.append(thick)
         centre = c
         if receptor is not None:
             centre -= receptor.center_of_geometry()[2]

@@ -71,3 +71,17 @@ def test_slice_converts_to_one_based_inclusive_and_is_written(tmp_path, monkeypa
 def test_unconvertible_slice_rejected(bad):
     with pytest.raises(ValueError):
         amber_frame_range(*bad)
+
+
+@pytest.mark.parametrize("resname", ["POP", "DOP", "DLP", "DMP", "DPP"])
+def test_every_patch_lipid_is_in_both_strip_masks(tmp_path, monkeypatch, resname):
+    """The template and the batch default must strip the same lipid set."""
+    assert f":{resname}" in TEMPLATE.read_text()
+    written = _prepare(tmp_path, monkeypatch,
+                       _filled_membrane_in(tmp_path, mctrdz=0.0, mthick=40.0))
+    (mask,) = [ln for ln in written.splitlines() if ln.startswith("strip_mask")]
+    assert f":{resname}" in mask
+
+
+def test_template_keeps_intermediate_files():
+    assert re.search(r"^keep_files=1,$", TEMPLATE.read_text(), re.M)

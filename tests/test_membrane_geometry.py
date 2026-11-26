@@ -142,3 +142,27 @@ def test_template_geometry_lines_are_fillable_and_unfilled_is_not_numeric():
     lines = _replace_line(lines, "mthick", "mthick=36.00,")
     assert "mctrdz=-7.00,\n" in lines and "mthick=36.00,\n" in lines
     assert not any("SET_ME" in ln for ln in lines)
+
+
+def test_wrapped_bilayer_raises():
+    # leaflets 82 A apart in the stored frame: bilayer split across the box edge
+    with pytest.raises(ValueError, match="implausible membrane thickness"):
+        measure_membrane_geometry(_slab_universe(half_thickness=41.0))
+
+
+def test_single_leaflet_selection_raises():
+    with pytest.raises(ValueError, match="implausible membrane thickness"):
+        measure_membrane_geometry(_slab_universe(half_thickness=3.0))
+
+
+def test_thickness_range_is_configurable():
+    g = measure_membrane_geometry(_slab_universe(half_thickness=3.0),
+                                  thickness_range=(1.0, 60.0))
+    assert g["mthick_A"] == pytest.approx(6.0, abs=0.1)
+
+
+@pytest.mark.parametrize("resname", ["POP", "DOP", "DLP", "DMP", "DPP"])
+def test_default_selection_covers_all_patch_lipids(resname):
+    u = _slab_universe()
+    u.residues.resnames = [resname] * (len(u.residues) - 1) + ["ALA"]
+    assert measure_membrane_geometry(u)["mthick_A"] == pytest.approx(36.0, abs=0.1)
