@@ -94,7 +94,9 @@ def test_default_writes_no_seeds(tmp_path, monkeypatch):
     assert _names(tmp_path) == []
 
 
-@pytest.mark.parametrize("bad", [0, -0.001, 1e-9])
+# Each case is checked on its own: negative has no incidental failure (an
+# unvalidated run would silently write no seeds), so only validation catches it.
+@pytest.mark.parametrize("bad", [0, -0.001, 1e-9], ids=["zero", "negative", "sub_step"])
 def test_bad_seed_every_raises(tmp_path, monkeypatch, bad):
     md, pdb = _tiny_md(tmp_path, monkeypatch)
     with pytest.raises(ValueError, match="at least one timestep"):
