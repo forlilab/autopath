@@ -26,10 +26,10 @@ python -c "import autopath; from autopath.utils import periodic_image_report; pr
 The `immers` binary shipped with AmberTools' `packmol_memgen` is broken: a missing comma in `opm.f` makes every planar-membrane run die with `Fortran runtime error: Missing comma between descriptors`, write no PDB and exit 2. Build a patched copy out of tree (nothing is written into site-packages). The script finds `packmol_memgen` with `python` from `PATH`, so activate the autopath env first, or set `PYTHON=<env>/bin/python`:
 
 ```bash
-ppm=$(tools/build_ppm3.sh ~/ppm3_build | tail -n 1) && export AUTOPATH_PPM=$ppm
+ppm=$(tools/build_ppm3.sh ~/ppm3_build) && export AUTOPATH_PPM=$ppm
 ```
 
-Run it with `set -o pipefail` (or check the build's own exit status) if you script it: a plain pipe to `tail` hides a failed build.
+The script sends all build output to stderr, so stdout is only the path. Do not pipe it through `tail`: the pipe hides a failed build and exports an empty `AUTOPATH_PPM`.
 
 `gfortran` is a system requirement and is not in the micromamba env; the script fails if it is missing.
 

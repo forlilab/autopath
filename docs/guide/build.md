@@ -39,7 +39,7 @@ SystemPreparation(
 | Protein + ligand | fixed PDB | `[("LIG", "lig.sdf", None, False)]` | The tuple form sets the residue name. A bare path names the ligand `UNK`. |
 | Several ligands or cofactors | fixed PDB | one tuple per molecule, distinct resnames | Each gets its own chain. |
 | Protein–protein | one PDB with all chains | `None` or tuples | Check the interface after fixing. |
-| Membrane protein | fixed, pre-oriented PDB (e.g. from OPM) | optional | `is_membrane=True, lipid_type="POPC"`. Also POPE, DLPC, DLPE, DMPC, DOPC, DPPC, or a lipid-patch PDB path. |
+| Membrane protein | fixed PDB, **oriented** with the membrane normal along z and the membrane centred on z=0 | optional | `is_membrane=True, lipid_type="POPC"`. Also POPE, DLPC, DLPE, DMPC, DOPC, DPPC, or a lipid-patch PDB path. Nothing checks the orientation: a protein that is not upright gets a bilayer in the wrong place and no error. Orient it first with `autopath.pdb_preprocessor.orient_to_membrane` (needs PPM, see [Install](../install.md)) or take an OPM/PPM-oriented structure. |
 | Small molecule in water | `None` | tuple(s) | Use `padding >= 1.5` nm. Not supported with a membrane. |
 
 ## Inputs

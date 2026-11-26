@@ -75,15 +75,24 @@ PB is much slower than GB. Drop `&decomp` unless you need per-residue terms.
 
 AMBER's automatic placement (`-A P`) is not supported. It masks `@P31`, and these systems name the lipid phosphorus `P`, so it selects no atoms. Always pass explicit `mctrdz` and `mthick`.
 
-**`mctrdz` must be measured in the same frame as the trajectory given to `MMPBSA.py`.** If the trajectory is centred on the receptor, pass `receptor_selection`. If it is in the box frame, leave it out. The same system has very different correct values in the two frames. A wrong value gives no error and no warning, only plausible and incorrect energies.
+!!! danger "Blocking open question (C1): the frame `MMPBSA.py` scores is unvalidated"
+    With a solvated topology (the bundled SLURM template always passes `-sp`), `MMPBSA.py` autoimages the trajectory before stripping solvent (`MMPBSA_mods/make_trajs.py:61-66`). With `memopt` set, `rms()` returns early (`make_trajs.py:735-740`), so no fit re-references the coordinates afterwards. The scored frame is therefore the autoimaged one, and neither convention below is established as the one `mctrdz` needs. A wrong `mctrdz` gives plausible, wrong energies and no warning. **Do not report membrane MM-PBSA numbers** until a run with `keep_files=1` (now the template default) has shown the frame in `_MMPBSA_complex.*`. `tools/compare_native_mmpbsa.py prepare` refuses to run without `--accept-unvalidated-frame`.
+
+**`mctrdz` is frame-dependent: measure it on the very trajectory you give to `MMPBSA.py`.** The two conventions belong to two different trajectories:
+
+| Trajectory given to `MMPBSA.py` | `receptor_selection` |
+|---|---|
+| Raw box frame (not centred on the receptor) | omit it: `mctrdz` is the absolute lipid z |
+| Centred on the receptor | pass it: `mctrdz` is lipid minus receptor z |
+
+`prepare_mmgbsa_batch` centres nothing. It uses the trajectory as given, so the example below, which hands over the raw trajectory, measures in the box frame. The same system has very different correct values in the two frames. Measured thickness outside 20-60 Å raises: a wrapped bilayer or a single-leaflet selection is not a membrane.
 
 ```python
 import MDAnalysis as mda
 from autopath.analysis.membrane_geometry import measure_membrane_geometry
 
-u = mda.Universe(f"{sys_dir}/system.prmtop", traj)
-geom = measure_membrane_geometry(u, lipid_selection="resname POP and name P",   # the default
-                                 receptor_selection="protein")   # drop it for a box-frame trajectory
+u = mda.Universe(f"{sys_dir}/system.prmtop", traj)   # the same raw trajectory passed below
+geom = measure_membrane_geometry(u)   # box frame: no receptor_selection
 print(geom)   # mctrdz_A, mthick_A, n_frames
 
 text = open("autopath/data/mmpbsa_membrane.in").read()
@@ -93,13 +102,15 @@ assert "SET_ME" not in text   # an unsubstituted placeholder must fail here, not
 open("mmpbsa_membrane.in", "w").write(text)
 
 PLA.prepare_mmgbsa_batch(
-    f"{sys_name}_memb", f"{sys_dir}/system.prmtop", traj,
+    f"{sys_name}_memb", f"{sys_dir}/system.prmtop", traj,   # same traj as measured
     ligand_amber_selection=":301-380", ligand_mda_selection="resid 301-380",  # residue range
     mmpbsa_in="mmpbsa_membrane.in", output_folder=os.path.abspath(f"{sys_name}/mmpbsa_memb"),
 )
 ```
 
-Check that the lipid selection matches the lipid atom names in your topology. Report the geometry values next to the energies.
+If you instead centre the trajectory on the receptor first, measure that centred trajectory with `receptor_selection="protein"`.
+
+The default lipid selection and strip masks cover the five OpenMM patch residue names (`POP`, `DOP`, `DLP`, `DMP`, `DPP`). Check that the lipid selection matches the lipid atom names in your topology. Report the geometry values next to the energies.
 
 ## Choices
 
