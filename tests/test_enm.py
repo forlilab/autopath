@@ -45,9 +45,13 @@ def _system(n=N):
     return s
 
 
-def _st(n):
-    """Minimal stats carrying only the measured C-alpha atom indices."""
-    return {"indices": np.arange(n)}
+def _st(indices):
+    """Minimal stats carrying the measured C-alpha atom indices.
+
+    Takes the indices themselves so a fixture cannot pair a stats dict with a
+    different applied selection, which is the mismatch the code now rejects.
+    """
+    return {"indices": np.asarray(list(indices), dtype=int)}
 
 
 def _energy(system, xyz_nm):
@@ -103,8 +107,8 @@ def test_k_is_bounded_and_bound_is_configurable():
 
 def test_alpha_scales_k_only():
     s1, s2 = _system(), _system()
-    n1 = add_elastic_network(s1, list(range(10)), _st(10), I, J, K, R0, alpha=1.0)
-    n2 = add_elastic_network(s2, list(range(10)), _st(10), I, J, K, R0, alpha=0.5)
+    n1 = add_elastic_network(s1, list(range(10)), _st(range(10)), I, J, K, R0, alpha=1.0)
+    n2 = add_elastic_network(s2, list(range(10)), _st(range(10)), I, J, K, R0, alpha=0.5)
     assert n1 == n2 == len(I)
     for b in range(n1):
         _, _, p1 = _enm_force(s1).getBondParameters(b)
@@ -116,7 +120,7 @@ def test_alpha_scales_k_only():
 def test_bonds_map_through_atom_indices_with_per_bond_params_only():
     idx = list(range(100, 130, 3))[:N]  # sparse, offset indices
     s = _system(140)
-    add_elastic_network(s, idx, _st(len(idx)), I, J, K, R0)
+    add_elastic_network(s, idx, _st(idx), I, J, K, R0)
     f = _enm_force(s)
     assert f.getNumGlobalParameters() == 0
     assert f.getNumPerBondParameters() == 2
@@ -134,17 +138,17 @@ def test_force_group_does_not_collide():
 
 def test_force_is_placed_in_requested_group():
     s = _system()
-    add_elastic_network(s, list(range(N)), _st(N), I, J, K, R0)
+    add_elastic_network(s, list(range(N)), _st(range(N)), I, J, K, R0)
     assert _enm_force(s).getForceGroup() == _FG_ENM
     s = _system()
-    add_elastic_network(s, list(range(N)), _st(N), I, J, K, R0, force_group=7)
+    add_elastic_network(s, list(range(N)), _st(range(N)), I, J, K, R0, force_group=7)
     assert _enm_force(s).getForceGroup() == 7
 
 
 def test_energy_is_zero_at_r0_and_positive_when_deformed():
     # Place 2 atoms at exactly r0 apart: E=0; stretch by d: E=0.5*k*d^2.
     s = _system(2)
-    add_elastic_network(s, [0, 1], _st(2), np.array([0]), np.array([1]),
+    add_elastic_network(s, [0, 1], _st([0, 1]), np.array([0]), np.array([1]),
                         np.array([400.0]), np.array([0.5]))
     assert _energy(s, [[0, 0, 0], [0.5, 0, 0]]) == pytest.approx(0.0, abs=1e-9)
     assert _energy(s, [[0, 0, 0], [0.7, 0, 0]]) == pytest.approx(0.5 * 400 * 0.2 ** 2)
@@ -155,7 +159,7 @@ def test_energy_is_invariant_under_rigid_motion():
     rng = np.random.default_rng(3)
     xyz = _coords(1) / 10.0  # nm; deformed relative to R0 so energy is large
     s = _system()
-    add_elastic_network(s, list(range(N)), _st(N), I, J, K, R0)
+    add_elastic_network(s, list(range(N)), _st(range(N)), I, J, K, R0)
     e0 = _energy(s, xyz)
     assert e0 > 1.0  # non-vacuous: the reference state is strained
     R = _rotation(rng)
@@ -247,3 +251,12 @@ def test_measured_indices_are_atom_indices_and_count_is_checked():
         add_elastic_network(_system(50), list(range(N + 5)), st, I, J, K, R0)
     with pytest.raises(ValueError, match="exceed"):
         add_elastic_network(_system(N - 1), list(range(N)), st, I, J, K, R0)
+
+
+def test_same_count_different_atoms_is_rejected():
+    """A dry and a solvated topology share a C-alpha count but not its numbering."""
+    u = _universe(np.stack([_coords(0), _coords(1)]))
+    st = measure_ca_pair_statistics(u, "protein")
+    shifted = [k + 100 for k in st["indices"]]          # same count, different atoms
+    with pytest.raises(ValueError, match="differ"):
+        add_elastic_network(_system(500), shifted, st, I, J, K, R0)

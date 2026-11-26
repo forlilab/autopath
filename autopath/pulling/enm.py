@@ -122,9 +122,13 @@ def add_elastic_network(system: System, atom_indices: List[int], stats: dict,
         If ``atom_indices`` does not match the measured C-alpha count, falls
         outside the system, or no bond would be added.
     """
-    n_ca = len(stats["indices"])
-    if len(atom_indices) != n_ca:
-        raise ValueError(f"{len(atom_indices)} atom indices for {n_ca} measured C-alpha: "
+    # Compare the indices themselves, not their count: a dry and a solvated
+    # topology of the same system share a C-alpha count but not its numbering.
+    measured = np.asarray(stats["indices"], dtype=int)
+    applied = np.asarray(atom_indices, dtype=int)
+    n_ca = measured.size
+    if not np.array_equal(applied, measured):
+        raise ValueError(f"{applied.size} atom indices for {n_ca} measured C-alpha: "
                          "measured and applied selections differ")
     if max(atom_indices) >= system.getNumParticles():
         raise ValueError("atom_indices exceed the system's particle count")
