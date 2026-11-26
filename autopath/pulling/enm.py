@@ -1,0 +1,107 @@
+"""Elastic network over a binder's C-alpha pairs, parameterised from unbiased MD."""
+from typing import List, Tuple
+
+import numpy as np
+from openmm import CustomBondForce, System
+
+from autopath.customForces import _FG_ENM
+
+_VAR_FLOOR = 1e-8  # nm^2; keeps k finite for pairs with no sampled spread
+
+
+def _ca_positions(universe, selection: str) -> np.ndarray:
+    """Return (frames, n_ca, 3) C-alpha coordinates in nm."""
+    ca = universe.select_atoms(f"({selection}) and name CA")
+    return np.array([ca.positions.copy() for _ in universe.trajectory]) / 10.0
+
+
+def measure_ca_pair_statistics(universe, selection: str) -> dict:
+    """Mean and variance of every C-alpha pair distance over the trajectory.
+
+    Parameters
+    ----------
+    universe : MDAnalysis.Universe
+    selection : str
+        MDAnalysis selection; only its C-alpha atoms are used.
+
+    Returns
+    -------
+    dict
+        ``i``, ``j`` (indices into the selection's C-alpha, ``i < j``) and
+        ``mean``, ``var`` of the pair distance in nm.
+    """
+    xyz = _ca_positions(universe, selection)
+    i, j = np.triu_indices(xyz.shape[1], k=1)
+    d = np.linalg.norm(xyz[:, i] - xyz[:, j], axis=-1)
+    return {"i": i, "j": j, "mean": d.mean(0), "var": d.var(0)}
+
+
+def enm_parameters(stats: dict, cutoff_nm: float = 1.0, min_seq_sep: int = 3,
+                   kT_kj_mol: float = 2.494) -> Tuple[np.ndarray, ...]:
+    """Spring parameters ``k = kT / var``, ``r0 = mean`` for retained pairs.
+
+    Parameters
+    ----------
+    stats : dict
+        Output of `measure_ca_pair_statistics`.
+    cutoff_nm : float
+        Keep pairs with mean distance below this.
+    min_seq_sep : int
+        Keep pairs with ``|j - i|`` at least this.
+    kT_kj_mol : float
+        Thermal energy in kJ/mol.
+
+    Returns
+    -------
+    tuple of numpy.ndarray
+        ``(i, j, k, r0)``; ``k`` in kJ/mol/nm^2, ``r0`` in nm.
+    """
+    i, j, mean, var = (np.asarray(stats[x]) for x in ("i", "j", "mean", "var"))
+    keep = (mean < cutoff_nm) & (np.abs(j - i) >= min_seq_sep)
+    return i[keep], j[keep], kT_kj_mol / np.maximum(var[keep], _VAR_FLOOR), mean[keep]
+
+
+def add_elastic_network(system: System, atom_indices: List[int], i, j, k, r0,
+                        alpha: float = 1.0, force_group: int = _FG_ENM) -> int:
+    """Add harmonic springs between ``atom_indices[i]`` and ``atom_indices[j]``.
+
+    Parameters
+    ----------
+    system : openmm.System
+        Modified in place.
+    atom_indices : list of int
+        System indices of the selection's C-alpha, in selection order.
+    i, j, k, r0 : array-like
+        Output of `enm_parameters`.
+    alpha : float
+        Factor applied to every ``k``.
+    force_group : int
+
+    Returns
+    -------
+    int
+        Number of bonds added.
+    """
+    # Per-bond parameters only: a global would be saved into State XML and fail
+    # to reload against a System that no longer defines it.
+    f = CustomBondForce("0.5*k*(r-r0)^2")
+    f.addPerBondParameter("k")
+    f.addPerBondParameter("r0")
+    for a, b, kk, rr in zip(i, j, k, r0):
+        f.addBond(int(atom_indices[int(a)]), int(atom_indices[int(b)]),
+                  [float(kk) * alpha, float(rr)])
+    f.setForceGroup(force_group)
+    system.addForce(f)
+    return f.getNumBonds()
+
+
+def rg_fluctuation(universe, selection: str) -> float:
+    """Standard deviation of the C-alpha radius of gyration, in nm.
+
+    Validate a network by comparing this with and without the network over
+    windows of equal length. Comparing a short run against a long-run target is
+    a timescale mismatch and gives a wrong scale factor.
+    """
+    xyz = _ca_positions(universe, selection)
+    rg = np.sqrt(((xyz - xyz.mean(1, keepdims=True)) ** 2).sum(-1).mean(-1))
+    return float(rg.std())

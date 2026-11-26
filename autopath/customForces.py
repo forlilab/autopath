@@ -11,6 +11,7 @@ logger = logging.getLogger(__name__)
 # Force group assignments (OpenMM supports groups 0–31; must not overlap)
 _FG_CUSTOM_NB   = 14  # custom nonbonded (sterics/electrostatics)
 _FG_FUNNEL      = 15  # funnel restraint
+_FG_ENM         = 16  # binder elastic network
 _FG_FLAT_BOTTOM = 19  # flat-bottom position restraints
 _FG_COMPONENTS  = 20  # per-component harmonic restraints, one group each (20-29)
 _FG_COMPONENTS_LAST = 29
