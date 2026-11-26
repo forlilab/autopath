@@ -21,6 +21,16 @@ python -c "import autopath; from autopath.utils import periodic_image_report; pr
 - **Espaloma:** install `espaloma` into the environment to use `lig_ff="espaloma-*"` ligand force fields.
 - **molscrub:** `pip install -e ".[scrub]"` installs it, for `autopath.pdb_preprocessor.get_scrubbed_smile` (docking preparation).
 
+## PPM `immers` (membrane orientation)
+
+The `immers` binary shipped with AmberTools' `packmol_memgen` is broken: a missing comma in `opm.f` makes every planar-membrane run die with `Fortran runtime error: Missing comma between descriptors`, write no PDB and exit 2. Build a patched copy out of tree (nothing is written into site-packages):
+
+```bash
+export AUTOPATH_PPM=$(tools/build_ppm3.sh ~/ppm3_build | tail -n 1)
+```
+
+`gfortran` is a system requirement and is not in the micromamba env; the script fails if it is missing.
+
 ## Notes
 
 - `environment.yml` pins `numpy < 2`. A few related pins (`mdtraj < 1.11.1`, `ml_dtypes < 0.6`) exist only because newer releases declare numpy 2.

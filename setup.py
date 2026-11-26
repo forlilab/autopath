@@ -30,7 +30,7 @@ setup(
     long_description_content_type="text/markdown",
     packages=find_packages(exclude=['docs', 'tests', 'tests.*']),
     package_data={
-        "autopath": ["data/*.json", "data/*.q"],
+        "autopath": ["data/*.json", "data/*.q", "data/*.patch"],
     },
     scripts=['autopath/cli/run_AutoPath.py'
             ],
