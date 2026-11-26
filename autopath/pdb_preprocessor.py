@@ -1333,6 +1333,16 @@ def _dum_z_angstrom(pdb_path):
     return zs
 
 
+def _thickness_angstrom(pdb_path):
+    """Return the membrane thickness (A) from PPM's ``DUM`` boundary atoms."""
+    zs = _dum_z_angstrom(pdb_path)
+    if len(zs) < 2:
+        raise OrientationError(
+            f"PPM output has {len(zs)} DUM boundary atoms (need 2); cannot "
+            "read the membrane thickness")
+    return float(max(zs) - min(zs))
+
+
 def orient_to_membrane(pdb_in, pdb_out, n_term="in", work_dir=None):
     """Rotate a membrane protein upright with PPM and write the result.
 
@@ -1356,7 +1366,8 @@ def orient_to_membrane(pdb_in, pdb_out, n_term="in", work_dir=None):
     dict
         ``rotation`` (3x3 nested list), ``translation`` (length-3 list, A),
         ``thickness_A``, ``tilt_deg`` (angle between membrane normal and z) and
-        ``applied``. Convention: ``new = old @ rotation.T + translation``.
+        ``applied``. ``applied`` is False only when both the rotation and the
+        translation are negligible, so tilt alone does not decide it. Convention: ``new = old @ rotation.T + translation``.
 
     Raises
     ------
@@ -1417,12 +1428,7 @@ def orient_to_membrane(pdb_in, pdb_out, n_term="in", work_dir=None):
             raise OrientationError(
                 f"PPM wrote no output. Log tail: {' '.join(log.split()[-40:])}")
 
-        dum_z = _dum_z_angstrom(ppm_out)
-        if len(dum_z) < 2:
-            raise OrientationError(
-                f"PPM output has {len(dum_z)} DUM boundary atoms (need 2); cannot "
-                "read the membrane thickness")
-        thickness = float(max(dum_z) - min(dum_z))
+        thickness = _thickness_angstrom(ppm_out)
         rotation, translation_nm, _ = _recover_transform(ppm_pdb, ppm_out)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

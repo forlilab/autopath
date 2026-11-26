@@ -13,7 +13,7 @@ import openmm.unit as u
 from autopath import pdb_preprocessor
 from autopath.pdb_preprocessor import (
     OrientationError, orient_to_membrane, _write_ppm_input, _recover_transform,
-    _find_res_lib, _ca_map,
+    _find_res_lib, _ca_map, _thickness_angstrom,
 )
 
 PEPTIDE_PDB = os.path.join(os.path.dirname(__file__), "data", "membrane_peptide.pdb")
@@ -216,6 +216,12 @@ def test_missing_dum_is_error(tmp_path, fake_ppm):
         orient_to_membrane(PEPTIDE_PDB, str(tmp_path / "o.pdb"), work_dir=str(tmp_path / "w"))
 
 
+def test_thickness_from_real_ppm_output():
+    """Truncated 54-column DUM records from a genuine immers run."""
+    sample = os.path.join(os.path.dirname(__file__), "data", "ppm_output_sample.pdb")
+    assert _thickness_angstrom(sample) == pytest.approx(32.2, abs=0.01)
+
+
 def _fetch(url, path):
     if not (os.path.isfile(path) and os.path.getsize(path) > 0):
         try:
@@ -248,7 +254,9 @@ OPM_TOL_DEG = 15.0
 @pytest.mark.slow
 @pytest.mark.parametrize("pid", ["1u19", "7nqk", "1okc", "1qjp"])
 def test_matches_opm_published(tmp_path, pid):
-    """Normal found from the deposited structure vs OPM's published frame.
+    """Needs network (RCSB and OPM downloads); fails or skips offline.
+
+    Normal found from the deposited structure vs OPM's published frame.
 
     The reference is an external superposition onto OPM's own coordinates, so this
     checks the recovered rotation is right, not just self-consistent.
