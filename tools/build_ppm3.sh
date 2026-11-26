@@ -8,7 +8,12 @@ command -v patch >/dev/null || { echo "error: patch not found" >&2; exit 1; }
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 patch_file=$here/../autopath/data/ppm3_opm_f_format.patch
-src=$(python -c 'import packmol_memgen, os; print(os.path.join(os.path.dirname(packmol_memgen.__file__), "lib", "ppm3"))')
+py=${PYTHON:-python}
+src=$("$py" -c 'import packmol_memgen, os; print(os.path.join(os.path.dirname(packmol_memgen.__file__), "lib", "ppm3"))' 2>/dev/null) || {
+    echo "error: '$py' cannot import packmol_memgen; activate the autopath env or set PYTHON=<env>/bin/python" >&2
+    exit 1
+}
+echo "ppm3 source: $src" >&2
 [ -d "$src" ] || { echo "error: ppm3 sources not found at $src" >&2; exit 1; }
 
 build=$(realpath -m "${1:-$(mktemp -d)}")

@@ -24,3 +24,17 @@ def test_patch_applies_to_shipped_opm_f(tmp_path):
     shutil.copytree(_packmol_memgen_ppm3_dir(), work)
     subprocess.run(["patch", "-p0", "-i", str(PATCH)], cwd=work, check=True)
     assert "f7.0,''+-''" in (work / "opm.f").read_text()
+
+
+def test_build_script_rejects_python_without_packmol_memgen(tmp_path):
+    """A wrong interpreter fails with an actionable message, not a traceback."""
+    if shutil.which("gfortran") is None:
+        pytest.skip("gfortran not installed")
+    fake = tmp_path / "python"
+    fake.write_text("#!/bin/sh\nexit 1\n")
+    fake.chmod(0o755)
+    script = PATCH.parents[2] / "tools" / "build_ppm3.sh"
+    r = subprocess.run(["bash", str(script), str(tmp_path / "b")], env={"PATH": "/usr/bin:/bin", "PYTHON": str(fake)},
+                       capture_output=True, text=True)
+    assert r.returncode == 1
+    assert "cannot import packmol_memgen" in r.stderr
