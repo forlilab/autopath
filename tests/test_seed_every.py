@@ -97,5 +97,5 @@ def test_default_writes_no_seeds(tmp_path, monkeypatch):
 @pytest.mark.parametrize("bad", [0, -0.001, 1e-9])
 def test_bad_seed_every_raises(tmp_path, monkeypatch, bad):
     md, pdb = _tiny_md(tmp_path, monkeypatch)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="at least one timestep"):
         md.run(pdb_file=pdb, run_id="t", MD_time=0.004, seed_every=bad)

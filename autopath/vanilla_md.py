@@ -116,7 +116,8 @@ class VanillaMD:
         seed_every : float, optional
             Nanoseconds between saved states. Writes
             ``MD_<run_id>_seed_<NN>.xml`` (NN from 01), each loadable via
-            ``state_file``. None writes none.
+            ``state_file``. Rounded to the nearest whole number of steps.
+            None writes none.
 
         Returns
         -------
@@ -133,7 +134,7 @@ class VanillaMD:
         if seed_every is not None:
             seed_steps = round(seed_every / self.timestep.value_in_unit(openmmunit.picoseconds) * 1000.0)
             if seed_steps < 1:
-                raise ValueError(f"seed_every={seed_every} ns is shorter than one timestep.")
+                raise ValueError(f"seed_every={seed_every} ns must be at least one timestep.")
 
         logger.debug("Setting up the integrator..")
         integrator = LangevinMiddleIntegrator(
