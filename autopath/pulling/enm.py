@@ -6,7 +6,10 @@ from openmm import CustomBondForce, System
 
 from autopath.customForces import _FG_ENM
 
-_VAR_FLOOR = 1e-8  # nm^2; keeps k finite for pairs with no sampled spread
+# Bound on k, not on var: a spring must stay integrable at a 4 fs step. Each CA
+# can carry ~20 springs, so k_eff ~ 2e5 on a 12 amu atom gives a ~50 fs period
+# (~12 steps). Typical pair k is ~1e3, so this still binds only near-rigid pairs.
+_K_MAX = 1.0e4  # kJ/mol/nm^2
 
 
 def _ca_positions(universe, selection: str) -> np.ndarray:
@@ -37,7 +40,8 @@ def measure_ca_pair_statistics(universe, selection: str) -> dict:
 
 
 def enm_parameters(stats: dict, cutoff_nm: float = 1.0, min_seq_sep: int = 3,
-                   kT_kj_mol: float = 2.494) -> Tuple[np.ndarray, ...]:
+                   kT_kj_mol: float = 2.494,
+                   k_max: float = _K_MAX) -> Tuple[np.ndarray, ...]:
     """Spring parameters ``k = kT / var``, ``r0 = mean`` for retained pairs.
 
     Parameters
@@ -50,6 +54,8 @@ def enm_parameters(stats: dict, cutoff_nm: float = 1.0, min_seq_sep: int = 3,
         Keep pairs with ``|j - i|`` at least this.
     kT_kj_mol : float
         Thermal energy in kJ/mol.
+    k_max : float
+        Upper bound on ``k`` in kJ/mol/nm^2.
 
     Returns
     -------
@@ -58,7 +64,9 @@ def enm_parameters(stats: dict, cutoff_nm: float = 1.0, min_seq_sep: int = 3,
     """
     i, j, mean, var = (np.asarray(stats[x]) for x in ("i", "j", "mean", "var"))
     keep = (mean < cutoff_nm) & (np.abs(j - i) >= min_seq_sep)
-    return i[keep], j[keep], kT_kj_mol / np.maximum(var[keep], _VAR_FLOOR), mean[keep]
+    with np.errstate(divide="ignore"):  # zero variance -> inf -> clipped
+        k = np.minimum(kT_kj_mol / var[keep], k_max)
+    return i[keep], j[keep], k, mean[keep]
 
 
 def add_elastic_network(system: System, atom_indices: List[int], i, j, k, r0,

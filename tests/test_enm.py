@@ -7,7 +7,7 @@ from openmm import (Context, CustomBondForce, LangevinIntegrator, Platform,
                     System, Vec3)
 
 from autopath.customForces import _FG_ENM
-from autopath.pulling.enm import (add_elastic_network, enm_parameters,
+from autopath.pulling.enm import (_K_MAX, add_elastic_network, enm_parameters,
                                   measure_ca_pair_statistics, rg_fluctuation)
 
 N = 10
@@ -84,6 +84,16 @@ def test_zero_variance_does_not_give_infinite_k():
              "mean": np.array([0.8]), "var": np.array([0.0])}
     _, _, k, _ = enm_parameters(stats)
     assert np.isfinite(k[0]) and k[0] > 0
+    assert k[0] <= _K_MAX
+
+
+def test_k_is_bounded_and_bound_is_configurable():
+    stats = {"i": np.array([0, 0]), "j": np.array([4, 5]),
+             "mean": np.array([0.8, 0.8]), "var": np.array([1e-9, 0.002])}
+    _, _, k, _ = enm_parameters(stats)
+    assert k[0] == pytest.approx(_K_MAX) and k[1] == pytest.approx(2.494 / 0.002)
+    _, _, k2, _ = enm_parameters(stats, k_max=500.0)
+    assert k2[0] == pytest.approx(500.0) and k2[1] == pytest.approx(500.0)
 
 
 def test_alpha_scales_k_only():
