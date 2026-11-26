@@ -1,0 +1,81 @@
+#!/usr/bin/env python
+"""Native membrane MM-PBSA vs a recorded reference DeltaTOTAL.
+
+``prepare``: measure mctrdz/mthick in the frame of the raw trajectory, fill the
+membrane template and write the sbatch qfile via ``prepare_mmgbsa_batch``.
+Submit the printed batch script yourself; nothing is run here.
+
+``diff``: parse the finished ``FINAL_RESULTS_mmpbsa.dat`` and compare its
+DELTA TOTAL with the reference value.
+
+The native path reads an uncentred box-frame trajectory, so no receptor
+selection is passed: mctrdz is the absolute membrane z.
+"""
+import argparse
+import os
+import sys
+
+import MDAnalysis as mda
+
+import autopath
+
+from autopath.ap_PLIP import ProteinLigandAnalyzer
+from autopath.analysis.membrane_geometry import measure_membrane_geometry
+
+TEMPLATE = os.path.join(os.path.dirname(autopath.__file__), "data", "mmpbsa_membrane.in")
+
+
+def prepare(a):
+    u = mda.Universe(a.prmtop, a.traj)
+    geo = measure_membrane_geometry(u, lipid_selection=a.lipid_selection)
+    print(f"box-frame geometry over {geo['n_frames']} frames: {geo}")
+    text = open(TEMPLATE).read()
+    text = text.replace("mctrdz=SET_ME", f"mctrdz={geo['mctrdz_A']:.2f}")
+    text = text.replace("mthick=SET_ME", f"mthick={geo['mthick_A']:.2f}")
+    filled = os.path.join(a.workdir, f"{a.sysname}_filled.in")
+    os.makedirs(a.workdir, exist_ok=True)
+    with open(filled, "w") as f:
+        f.write(text)
+    batch = ProteinLigandAnalyzer.prepare_mmgbsa_batch(
+        sysname=a.sysname, prmtop=a.prmtop, traj_fname=a.traj,
+        ligand_amber_selection=a.ligand_amber, ligand_mda_selection=a.ligand_mda,
+        strip_amber_selection=a.strip, mmpbsa_in=filled,
+        traj_slice=tuple(a.slice) if a.slice else None,
+        output_folder=os.path.join(a.workdir, a.sysname))
+    print(f"submit with: bash {batch}")
+
+
+def diff(a):
+    df = ProteinLigandAnalyzer.parse_mmpbsa_differences_table(a.results)
+    row = df[df.Component == "DELTA TOTAL"]
+    if row.empty:
+        sys.exit("no 'DELTA TOTAL' row in results")
+    native = float(row.Average.iloc[0])
+    d = native - a.reference
+    ok = abs(d) <= a.tol
+    print(f"native {native:.2f}  reference {a.reference:.2f}  diff {d:+.2f} "
+          f"kcal/mol  tol {a.tol}  -> {'ACCEPT' if ok else 'REJECT'}")
+    sys.exit(0 if ok else 1)
+
+
+p = argparse.ArgumentParser(description=__doc__)
+s = p.add_subparsers(dest="cmd", required=True)
+q = s.add_parser("prepare")
+q.add_argument("sysname"); q.add_argument("prmtop"); q.add_argument("traj")
+q.add_argument("--ligand-amber", required=True)
+q.add_argument("--ligand-mda", required=True)
+q.add_argument("--strip", default=":POP:HOH:WAT:NA:CL:K:MG")
+q.add_argument("--lipid-selection", default="resname POP and name P")
+q.add_argument("--slice", type=int, nargs=3, metavar=("START", "END", "STEP"),
+               help="must match the frames of the reference value")
+q.add_argument("--workdir", default=".")
+q.set_defaults(f=prepare)
+q = s.add_parser("diff")
+q.add_argument("results", help="FINAL_RESULTS_mmpbsa.dat")
+q.add_argument("--reference", type=float, required=True, help="reference DELTA TOTAL, kcal/mol")
+q.add_argument("--tol", type=float, required=True, help="accepted |diff|, kcal/mol")
+q.set_defaults(f=diff)
+
+if __name__ == "__main__":
+    a = p.parse_args()
+    a.f(a)
