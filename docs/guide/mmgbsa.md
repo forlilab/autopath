@@ -69,6 +69,38 @@ radiopt=0,
 
 PB is much slower than GB. Drop `&decomp` unless you need per-residue terms.
 
+## Membrane MM-PBSA
+
+`autopath/data/mmpbsa_membrane.in` is an implicit-membrane PB template. Its `mctrdz` and `mthick` lines hold the placeholder `SET_ME`, so an unfilled template fails instead of running with a default. Fill them with measured values.
+
+AMBER's automatic placement (`-A P`) is not supported. It masks `@P31`, and these systems name the lipid phosphorus `P`, so it selects no atoms. Always pass explicit `mctrdz` and `mthick`.
+
+**`mctrdz` must be measured in the same frame as the trajectory given to `MMPBSA.py`.** If the trajectory is centred on the receptor, pass `receptor_selection`. If it is in the box frame, leave it out. The same system has very different correct values in the two frames. A wrong value gives no error and no warning, only plausible and incorrect energies.
+
+```python
+import MDAnalysis as mda
+from autopath.analysis.membrane_geometry import measure_membrane_geometry
+
+u = mda.Universe(f"{sys_dir}/system.prmtop", traj)
+# thickness is the z extent of the selection: use tail carbons for the hydrophobic core
+geom = measure_membrane_geometry(u, lipid_selection="resname POP and name C2* C3*",
+                                 receptor_selection="protein")   # drop it for a box-frame trajectory
+print(geom)   # mctrdz_A, mthick_A, n_frames
+
+text = open("autopath/data/mmpbsa_membrane.in").read()
+text = text.replace("mctrdz=SET_ME", f"mctrdz={geom['mctrdz_A']:.2f}")
+text = text.replace("mthick=SET_ME", f"mthick={geom['mthick_A']:.2f}")
+open("mmpbsa_membrane.in", "w").write(text)
+
+PLA.prepare_mmgbsa_batch(
+    f"{sys_name}_memb", f"{sys_dir}/system.prmtop", traj,
+    ligand_amber_selection=":301-380", ligand_mda_selection="resid 301-380",  # residue range
+    mmpbsa_in="mmpbsa_membrane.in", output_folder=os.path.abspath(f"{sys_name}/mmpbsa_memb"),
+)
+```
+
+Check that the lipid selection matches the lipid atom names in your topology. Report the geometry values next to the energies.
+
 ## Choices
 
 | Choice | Guidance |
