@@ -20,7 +20,13 @@ import MDAnalysis as mda
 import autopath
 
 from autopath.ap_PLIP import ProteinLigandAnalyzer
-from autopath.analysis.membrane_geometry import measure_membrane_geometry
+
+try:
+    from autopath.analysis.membrane_geometry import measure_membrane_geometry
+except ImportError:
+    sys.exit("autopath.analysis.membrane_geometry not importable: the installed autopath "
+             "predates it. Run from the worktree root with PYTHONPATH=$PWD "
+             "(the branch that contains autopath/analysis/membrane_geometry.py).")
 
 TEMPLATE = os.path.join(os.path.dirname(autopath.__file__), "data", "mmpbsa_membrane.in")
 
