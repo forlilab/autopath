@@ -6,16 +6,22 @@ from openmm import CustomBondForce, System
 
 from autopath.customForces import _FG_ENM
 
-# Bound on k, not on var: a spring must stay integrable at a 4 fs step. Each CA
-# can carry ~20 springs, so k_eff ~ 2e5 on a 12 amu atom gives a ~50 fs period
-# (~12 steps). Typical pair k is ~1e3, so this still binds only near-rigid pairs.
+# Bound k so superposed springs stay integrable at the package timestep.
 _K_MAX = 1.0e4  # kJ/mol/nm^2
 
 
 def _ca_positions(universe, selection: str) -> np.ndarray:
     """Return (frames, n_ca, 3) C-alpha coordinates in nm."""
     ca = universe.select_atoms(f"({selection}) and name CA")
-    return np.array([ca.positions.copy() for _ in universe.trajectory]) / 10.0
+    if len(ca) == 0:
+        raise ValueError(f"selection {selection!r} contains no C-alpha atoms")
+    xyz = np.array([ca.positions.copy() for _ in universe.trajectory]) / 10.0
+    # One frame gives zero variance, hence a maximally stiff network.
+    if len(xyz) < 2:
+        raise ValueError(f"need at least 2 frames to measure fluctuations, got {len(xyz)}")
+    if not np.isfinite(xyz).all():
+        raise ValueError("non-finite C-alpha coordinates in trajectory")
+    return xyz
 
 
 def measure_ca_pair_statistics(universe, selection: str) -> dict:
@@ -25,7 +31,8 @@ def measure_ca_pair_statistics(universe, selection: str) -> dict:
     ----------
     universe : MDAnalysis.Universe
     selection : str
-        MDAnalysis selection; only its C-alpha atoms are used.
+        MDAnalysis selection; only its C-alpha atoms are used. The trajectory
+        must be whole (no PBC unwrapping is done).
 
     Returns
     -------
@@ -63,6 +70,9 @@ def enm_parameters(stats: dict, cutoff_nm: float = 1.0, min_seq_sep: int = 3,
         ``(i, j, k, r0)``; ``k`` in kJ/mol/nm^2, ``r0`` in nm.
     """
     i, j, mean, var = (np.asarray(stats[x]) for x in ("i", "j", "mean", "var"))
+    # Non-finite statistics are an error, not a pair to skip or a NaN spring.
+    if not (np.isfinite(mean).all() and np.isfinite(var).all()):
+        raise ValueError("non-finite mean/var in pair statistics")
     keep = (mean < cutoff_nm) & (np.abs(j - i) >= min_seq_sep)
     with np.errstate(divide="ignore"):  # zero variance -> inf -> clipped
         k = np.minimum(kT_kj_mol / var[keep], k_max)
@@ -82,8 +92,10 @@ def add_elastic_network(system: System, atom_indices: List[int], i, j, k, r0,
     i, j, k, r0 : array-like
         Output of `enm_parameters`.
     alpha : float
-        Factor applied to every ``k``.
+        Factor applied to every ``k``; not clipped, so ``alpha > 1`` can
+        exceed the bound in `enm_parameters`.
     force_group : int
+        OpenMM force group of the added force.
 
     Returns
     -------

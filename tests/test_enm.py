@@ -187,3 +187,27 @@ def test_rg_fluctuation_is_std_of_rg_in_nm():
     frames = np.stack([base * s for s in scales])
     rg = np.array([np.sqrt(((f - f.mean(0)) ** 2).sum(-1).mean()) for f in frames]) / 10.0
     assert rg_fluctuation(_universe(frames), "protein") == pytest.approx(rg.std(), rel=1e-3)
+
+
+def test_single_frame_is_rejected():
+    u = _universe(_coords(0)[None])
+    for fn in (measure_ca_pair_statistics, rg_fluctuation):
+        with pytest.raises(ValueError, match="got 1"):
+            fn(u, "protein")
+
+
+def test_selection_without_ca_is_rejected():
+    u = _universe(np.stack([_coords(0), _coords(1)]))
+    with pytest.raises(ValueError, match="no C-alpha"):
+        measure_ca_pair_statistics(u, "resname XXX")
+
+
+def test_nan_coordinates_and_nan_stats_are_rejected():
+    frames = np.stack([_coords(0), _coords(1)])
+    frames[1, 3, 0] = np.nan
+    with pytest.raises(ValueError, match="non-finite"):
+        measure_ca_pair_statistics(_universe(frames), "protein")
+    stats = {"i": np.array([0]), "j": np.array([4]),
+             "mean": np.array([0.8]), "var": np.array([np.nan])}
+    with pytest.raises(ValueError, match="non-finite"):
+        enm_parameters(stats)
