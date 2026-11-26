@@ -114,6 +114,12 @@ def test_empty_lipid_selection_raises():
         measure_membrane_geometry(_slab_universe(), lipid_selection="resname NOPE")
 
 
+def test_degenerate_selection_raises_instead_of_nan():
+    """One atom (or all-equal z) leaves a leaflet empty; NaN would pass as a number."""
+    with pytest.raises(ValueError, match="empty leaflet"):
+        measure_membrane_geometry(_slab_universe(), lipid_selection="resname POP and index 0")
+
+
 def test_empty_receptor_selection_raises():
     with pytest.raises(ValueError, match="receptor"):
         measure_membrane_geometry(_slab_universe(), receptor_selection="resname NOPE")

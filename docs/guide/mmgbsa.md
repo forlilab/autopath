@@ -89,6 +89,7 @@ print(geom)   # mctrdz_A, mthick_A, n_frames
 text = open("autopath/data/mmpbsa_membrane.in").read()
 text = text.replace("mctrdz=SET_ME", f"mctrdz={geom['mctrdz_A']:.2f}")
 text = text.replace("mthick=SET_ME", f"mthick={geom['mthick_A']:.2f}")
+assert "SET_ME" not in text   # an unsubstituted placeholder must fail here, not in MMPBSA.py
 open("mmpbsa_membrane.in", "w").write(text)
 
 PLA.prepare_mmgbsa_batch(

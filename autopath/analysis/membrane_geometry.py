@@ -6,8 +6,8 @@ def measure_membrane_geometry(universe, lipid_selection="resname POP and name P"
                               receptor_selection=None, frames=None):
     """Measure the membrane centre and thickness along z.
 
-    ``mctrdz`` is the mean z of the selection, ``c``; it shifts if the leaflets
-    hold unequal atom counts. ``mthick`` is ``mean(z > c) - mean(z < c)``.
+    ``mctrdz`` is the mean z of the selection, ``c``. ``mthick`` is
+    ``mean(z > c) - mean(z < c)``.
 
     ``mctrdz`` depends on the frame of the trajectory given to ``MMPBSA.py``.
     It must be measured in that same frame: pass ``receptor_selection`` if the
@@ -20,8 +20,6 @@ def measure_membrane_geometry(universe, lipid_selection="resname POP and name P"
         System with trajectory.
     lipid_selection : str
         Reference atoms of the membrane, by default the lipid phosphorus.
-        Selecting whole residues puts each leaflet mean mid-leaflet and
-        underestimates ``mthick``.
     receptor_selection : str, optional
         If given, ``mctrdz`` is the lipid centre minus the geometric centre of
         this selection (receptor-centred frame). Otherwise it is the absolute z.
@@ -36,7 +34,7 @@ def measure_membrane_geometry(universe, lipid_selection="resname POP and name P"
     Raises
     ------
     ValueError
-        If a selection or the frame slice matches nothing.
+        If a selection or the frame slice matches nothing, or a leaflet is empty.
     """
     lipid = universe.select_atoms(lipid_selection)
     if len(lipid) == 0:
@@ -47,11 +45,15 @@ def measure_membrane_geometry(universe, lipid_selection="resname POP and name P"
         if len(receptor) == 0:
             raise ValueError(f"receptor selection {receptor_selection!r} matched no atoms")
 
+    # mean z shifts under unequal leaflet counts; whole-residue selections put leaflet means mid-leaflet
     centres, thicknesses = [], []
     for _ in universe.trajectory[frames if frames is not None else slice(None)]:
         z = lipid.positions[:, 2]
         c = z.mean()
-        thicknesses.append(z[z > c].mean() - z[z < c].mean())
+        upper, lower = z[z > c], z[z < c]
+        if len(upper) == 0 or len(lower) == 0:   # NaN thickness would slip past SET_ME
+            raise ValueError(f"lipid selection {lipid_selection!r} has an empty leaflet")
+        thicknesses.append(upper.mean() - lower.mean())
         centre = c
         if receptor is not None:
             centre -= receptor.center_of_geometry()[2]
