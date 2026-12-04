@@ -638,7 +638,7 @@ class Equilibration:
         pdb = PDBFile(pdb_file)
         initial_positions = pdb.positions
         # Selections on the PDB, not the prmtop: MDAnalysis cannot read CHARMM (chamber) prmtops
-        u = mda.Universe(pdb)
+        u = mda.Universe(pdb_file)
 
         simulation = Simulation(self.topology, self.system, integrator, self.platform)
         simulation.context.setPositions(initial_positions)
