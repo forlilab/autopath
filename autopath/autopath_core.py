@@ -1013,7 +1013,8 @@ class AutoPath:
                             PairwiseDistances(ligand_sel, pocket_sel)
                         ).fit(u_path)
                         frames = clu.select(self.n_milestones, strategy="centroid",
-                                            min_frame_separation=self.milestone_min_frame_separation)
+                                            min_frame_separation=self.milestone_min_frame_separation,
+                                            pin_first=True)
                         ms_files = clu.write_states(
                             u_path, frames, topology, system,
                             out_dir=path_outdir, prefix=f"milestone_{path_id}",
@@ -1030,7 +1031,8 @@ class AutoPath:
                     PairwiseDistances(ligand_sel, pocket_sel)
                 ).fit(u_milestone)
                 frames = clu.select(self.n_milestones, strategy="centroid",
-                                    min_frame_separation=self.milestone_min_frame_separation)
+                                    min_frame_separation=self.milestone_min_frame_separation,
+                                    pin_first=True)
                 milestone_files = clu.write_states(
                     u_milestone, frames, topology, system,
                     out_dir=milestones_outdir, prefix="milestone",
