@@ -93,8 +93,8 @@ def test_degenerate_pc1_raises_and_names_the_alternative():
         cc.select(5, strategy="centroid")
 
 
-def test_centroid_uses_pc1_not_full_matrix(c, monkeypatch):
-    """Centroid matching is given the 1-D PC1 column, not the full matrix."""
+def test_centroid_clusters_in_every_retained_pc(c, monkeypatch):
+    """Centroid matching is given all retained PCs, not the PC1 column alone."""
     import autopath.utils as U
     real = U.match_cluster_centroids_unique
     seen = {}
@@ -105,10 +105,51 @@ def test_centroid_uses_pc1_not_full_matrix(c, monkeypatch):
 
     monkeypatch.setattr(U, "match_cluster_centroids_unique", spy)
     f = c.select(4, strategy="centroid")
-    assert seen["X"].shape == (c.X_reduced.shape[0], 1)
-    np.testing.assert_allclose(seen["X"][:, 0], c.X_reduced[:, 0])
-    assert c.centers_.shape[1] == 1
-    assert len(f) <= 4
+    assert seen["X"].shape == c.X_reduced.shape
+    assert seen["X"].shape[1] == 2
+    np.testing.assert_allclose(seen["X"], c.X_reduced)
+    assert c.centers_.shape == (4, 2)
+    assert len(f) == 4
+
+
+def test_centroid_separates_two_states_at_the_same_depth():
+    """Two routes sharing a PC1 value get their own centroid, not one shared."""
+    from autopath.clustering import Clustering as _C, Featurizer as _F
+
+    depth = np.linspace(0.0, 10.0, 40)
+    # Two branches: identical along PC1 (depth), opposite along PC2.
+    feats = np.vstack([np.column_stack([depth, np.full(40, +3.0)]),
+                       np.column_stack([depth, np.full(40, -3.0)])])
+
+    class _TwoRoutes(_F):
+        def compute(self, u):
+            return feats
+
+    cc = _C(_TwoRoutes(), scale=False).fit(mda.Universe(PSF, DCD))
+    f = cc.select(4, strategy="centroid")
+    pc2 = cc.X_reduced[f // cc._stride, 1]
+    assert (pc2 > 0).any() and (pc2 < 0).any(), pc2
+
+
+def test_pin_first_keeps_the_trajectorys_first_frame(c):
+    """pin_first puts frame 0 in the selection; k-means alone drops it."""
+    pinned = c.select(5, strategy="centroid", pin_first=True)
+    assert 0 in pinned.tolist(), pinned
+    assert len(set(pinned.tolist())) == 5
+    assert c.centers_.shape == (5, 2)
+    free = c.select(5, strategy="centroid")
+    assert not np.array_equal(pinned, free)
+
+
+def test_pin_first_needs_at_least_two_frames(c):
+    with pytest.raises(ValueError, match="pin_first"):
+        c.select(1, strategy="centroid", pin_first=True)
+
+
+def test_pin_first_keeps_pc1_order(c):
+    f = c.select(5, strategy="centroid", pin_first=True)
+    pc1 = c.X_reduced[f // c._stride, 0]
+    assert np.all(np.diff(pc1) > 0), pc1
 
 
 def test_centroid_frames_are_returned_in_pc1_order(c):

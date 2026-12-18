@@ -57,7 +57,6 @@ class CoordinateRMSD(Featurizer):
 
 from sklearn.decomposition import PCA
 from sklearn.preprocessing import StandardScaler
-from deeptime.clustering import RegularSpace
 
 _STRATEGIES = ("centroid", "time_spaced")
 
@@ -107,15 +106,24 @@ class Clustering:
         if self.X_reduced is None:
             raise RuntimeError("call fit() before select()/plot()")
 
-    def select(self, n: int, strategy: str, min_frame_separation: int = 0):
+    def select(self, n: int, strategy: str, min_frame_separation: int = 0,
+               pin_first: bool = False):
         """Representative trajectory frame indices (already de-strided).
 
-        strategy="centroid"    RegularSpace along PC1 -> nearest real frame.
-                               Diverse starting points (milestones, exploration).
+        strategy="centroid"    k-means over every retained PC -> nearest real
+                               frame. PC1 alone is the ligand-depth axis; the
+                               remaining components separate states that sit at
+                               the same depth. Diverse starting points
+                               (milestones, exploration).
         strategy="time_spaced" evenly spaced in time. Population-weighted, the
                                correct choice when seeding an ensemble average.
 
         `min_frame_separation` counts featurized rows, i.e. strided frames.
+        `pin_first` keeps the trajectory's first frame as one centroid and
+        k-means the rest into n-1. k-means representatives sit at cluster
+        means, so without it the frame at the end of the PC1 axis that frame 0
+        belongs to is lost; for a pulling trajectory that is the bound pose.
+        Ignored by strategy="time_spaced", which already returns frame 0.
         """
         self._require_fit()
         if strategy not in _STRATEGIES:
@@ -138,27 +146,38 @@ class Clustering:
                     f"request fewer frames or lower the separation")
             return frames * self._stride
 
+        from sklearn.cluster import KMeans
         from autopath.utils import match_cluster_centroids_unique
-        pc1 = self.X_reduced[:, 0].reshape(-1, 1)
-        spread = float(pc1.max() - pc1.min())
+        X = self.X_reduced
+        spread = float(X[:, 0].max() - X[:, 0].min())
         if spread <= 0:
             raise ValueError(
-                "PC1 has zero spread, so RegularSpace cannot place distinct centres "
-                "(it returns one regardless of n). This is what a converged "
-                "trajectory looks like: there are no basins to find. Use "
-                "strategy='time_spaced' instead.")
-        model = RegularSpace(dmin=spread / n, max_centers=n).fit(pc1).fetch_model()
-        self.labels_ = model.transform(pc1)
-        centers = model.cluster_centers
+                "PC1 has zero spread, so there are no distinct states to cluster. "
+                "This is what a converged trajectory looks like: there are no "
+                "basins to find. Use strategy='time_spaced' instead.")
+        if pin_first and n < 2:
+            raise ValueError("pin_first needs n >= 2: one centroid is the pinned frame")
+        model = KMeans(n_clusters=n - 1 if pin_first else n,
+                       random_state=self.seed, n_init=10).fit(X)
+        self.labels_ = model.labels_
+        centers = model.cluster_centers_
+        if pin_first:
+            centers = np.vstack([X[0], centers])
+        # PCs are unwhitened, so PC1 dominates the distance; the later components
+        # only split clusters that PC1 leaves tied.
         self.centers_ = centers[np.argsort(centers[:, 0])]
-        # Returned in PC1 (centroid) order, not frame order.
+        # Returned in PC1 order, not frame order. PC1's sign is arbitrary, so the
+        # caller anchors the direction (order_milestones_bound_to_unbound).
         frames = np.asarray(match_cluster_centroids_unique(
-            pc1, self.centers_, min_frame_separation=min_frame_separation), dtype=int)
-        if len(frames) < n:
-            logger.warning(
-                "requested %d centroid frames but RegularSpace yielded %d; PC1 spread "
-                "may be too small or min_frame_separation=%d too large",
-                n, len(frames), min_frame_separation)
+            X, self.centers_, min_frame_separation=min_frame_separation), dtype=int)
+        # Centres are PC1-sorted but matching runs in the full PC space, so the
+        # frames it returns need not be; sort them to keep the path monotone.
+        frames = frames[np.argsort(X[frames, 0])]
+        if pin_first and 0 not in frames:
+            raise ValueError(
+                "pin_first could not keep frame 0: another centroid claimed it or "
+                f"min_frame_separation={min_frame_separation} blocked it. Lower the "
+                "separation or request fewer frames.")
         return frames * self._stride
 
     def write_states(self, u, frames, topology, system, out_dir, prefix,
